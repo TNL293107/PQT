@@ -10,8 +10,13 @@ typed a number by hand.
 - `phase7.py vendor-shares` rendered the vendor share from the dataset build
   alone.
 
-Tester + Audit re-derive a sample of cells before this report merges
+Tester + Audit re-derived the tables before this report merged: PASS
 (`tmp/audit-11.6/verdict.txt`; `tmp/` is git-ignored).
+- The `phase7.py tables` output is byte-identical to the block below, with CR stripped.
+- 288 cells taken from the run metrics matched, with 0 mismatches.
+- 126 cells recomputed independently from the dataset copy (hash `2fa73691…`) matched, with
+  0 mismatches.
+- The five |t| > 2 cells were re-derived both ways.
 
 > Window 2024-08-05 to 2026-07-20: 24 rebalances, 30-30 names (median 30). The
 > request runs to 2026-09-17, which is inside the VN30 membership coverage. The
@@ -292,7 +297,8 @@ This section holds counts only, and no figure.
   - 13 instruments with vendor lines, all VN30 members;
   - 130 vendor lines before and after the second run.
 - Snapshots: S1 `20261122-1136-desktop-s1` was taken before the import, and S2
-  `20261129-1234-desktop-s2` before the runs.
+  `20261129-1234-desktop-s2` before the runs. S3 `20261129-1240-desktop-s3` was taken after
+  them. S2 and S3 are on the desktop's disk, because the stick was not in use.
 
 ## Reproduce
 
