@@ -1,0 +1,55 @@
+{
+  "universe": "VN30",
+  "as_of": null,
+  "from": "2024-08-05",
+  "to": "2026-09-17",
+  "interval": "1d",
+  "fundamentals": true,
+  "rebalance_every": 21,
+  "features": [
+    {
+      "name": "liquidity_20",
+      "version": 1,
+      "lookback": 20
+    },
+    {
+      "name": "momentum_12_1",
+      "version": 1,
+      "lookback": 253
+    },
+    {
+      "name": "momentum_6_1",
+      "version": 1,
+      "lookback": 127
+    },
+    {
+      "name": "quality_roe",
+      "version": 1,
+      "lookback": 1
+    },
+    {
+      "name": "size",
+      "version": 1,
+      "lookback": 1
+    },
+    {
+      "name": "value_bp",
+      "version": 1,
+      "lookback": 1
+    },
+    {
+      "name": "value_ep",
+      "version": 1,
+      "lookback": 1
+    },
+    {
+      "name": "volatility_60",
+      "version": 1,
+      "lookback": 61
+    }
+  ],
+  "label": {
+    "horizon": 21,
+    "basis": "adjusted"
+  }
+}
