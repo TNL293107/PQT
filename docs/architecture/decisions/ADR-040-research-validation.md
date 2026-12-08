@@ -1,6 +1,6 @@
 # ADR-040: Research validation
 
-**Status:** Proposed (Lead, 2026-12-08; revised after QA + QC review: 5 blockers and 9 minor points) · **Date:** 2026-12-08 · **Phase:** Sprint 13 (Phase 8)
+**Status:** Accepted (Lead, 2026-12-08, after QA + QC review: 6 blockers and 12 minor points, all applied; controls checked by simulation over three seed sets) · **Date:** 2026-12-08 · **Phase:** Sprint 13 (Phase 8)
 
 ## Context
 
