@@ -222,3 +222,7 @@ and the Moderator's choice of units. Each has a test in `quant/tests/test_backte
     scope for v1.
 - **A name leaving HOSE mid-window** cannot be detected from the manifest, so v1 cannot sell it
   as rule 3 asks. A dataset is refused only when a name's manifest venue is not HOSE.
+- **Raw prices are derived, not stored.** The engine derives a raw price as adjusted /
+  `price_factor`. If the export rounded an adjusted price, the derived raw price can sit a
+  fraction off the tick grid. The lock test can then be off by one tick, and the trade log's
+  near-band flag is the check (rule 4). Storing raw OHLC in the dataset would remove this.
