@@ -259,3 +259,82 @@ def test_an_exit_after_a_cash_dividend_sells_the_fractional_raw_shares(tmp_path:
     assert sale.filled_quantity == Decimal(1000) / Decimal("0.95")
     assert "fractional" in sale.flags
     assert abs(result.cash - Decimal("10000000")) < Decimal("1e-12")
+
+
+# --- HIGH-NEW: no floor after a round trip through price_factor ---------------
+
+
+def _factored(tmp_path: Path, factor: Decimal, raw: Decimal = Decimal(10000)) -> CanonicalDataset:
+    # A flat raw price under a constant factor: adjusted = raw x factor.
+    bars = [SyntheticBar("aaa", s, raw * factor, volume=BIG, price_factor=factor) for s in SESSIONS]
+    return _write(tmp_path, bars)
+
+
+def _in_memory(template: CanonicalDataset, factor: Decimal, raw: Decimal) -> CanonicalDataset:
+    # The template's manifest with new bars, without writing a build per case.
+    bars = [
+        replace(
+            bar,
+            open=raw * factor,
+            high=raw * factor,
+            low=raw * factor,
+            close=raw * factor,
+            price_factor=factor,
+        )
+        for bar in template.bars_of("aaa").values()
+    ]
+    return CanonicalDataset(template.manifest, bars)
+
+
+def test_a_factor_of_0_504_buys_the_whole_lot(tmp_path: Path) -> None:
+    # Tester's case: 0.1 x 10,000,000 / raw 10,000 = 100 shares exactly. Sizing
+    # in adjusted shares and multiplying back by 0.504 gave 99.99...9, floored
+    # to 99, then to no lot at all.
+    result = _run(_factored(tmp_path, Decimal("0.504")), {SESSIONS[0]: {"aaa": 0.1}})
+
+    buy = next(t for t in result.trades if t.side == "buy")
+    assert (buy.filled_quantity, buy.reason) == (Decimal(100), None)
+
+
+def test_a_holding_bought_under_a_factor_is_sold_whole_and_not_fractional(tmp_path: Path) -> None:
+    result = _run(
+        _factored(tmp_path, Decimal("0.504")), {SESSIONS[0]: {"aaa": 0.1}, SESSIONS[3]: {}}
+    )
+
+    sale = next(t for t in result.trades if t.side == "sell" and t.filled_quantity > 0)
+    assert sale.filled_quantity == Decimal(100)
+    assert "fractional" not in sale.flags
+    assert result.cash == Decimal("10000000")
+
+
+@pytest.mark.parametrize("raw", ["10000", "9990", "12350", "51200"])
+def test_lots_match_the_direct_raw_formula_over_a_grid_of_factors(tmp_path: Path, raw: str) -> None:
+    # Every factor 0.500..0.999 by 0.001, three weights: the filled quantity is
+    # floor(w x equity / raw open) floored to the lot, computed on raw directly.
+    template = _factored(tmp_path, Decimal(1), Decimal(raw))
+    capital = Decimal("10000000")
+    wrong = []
+
+    for step in range(500, 1000):
+        factor = Decimal(step) / 1000
+        dataset = _in_memory(template, factor, Decimal(raw))
+
+        for weight in (0.1, 0.33, 0.5):
+            result = _run(dataset, {SESSIONS[0]: {"aaa": weight}})
+            buy = next(t for t in result.trades if t.side == "buy")
+            whole = (Decimal(str(weight)) * capital / Decimal(raw)).to_integral_value(
+                rounding="ROUND_FLOOR"
+            )
+            expected = whole // 100 * 100
+
+            if buy.filled_quantity != expected or "fractional" in buy.flags:
+                wrong.append((factor, weight, buy.filled_quantity, expected))
+
+    assert wrong == []
+
+
+def test_result_cash_and_equity_are_plain(tmp_path: Path) -> None:
+    result = _run(_factored(tmp_path, Decimal("0.504")), {SESSIONS[0]: {"aaa": 0.1}})
+
+    assert "E" not in str(result.cash)
+    assert all("E" not in str(value) for value in result.equity.values())

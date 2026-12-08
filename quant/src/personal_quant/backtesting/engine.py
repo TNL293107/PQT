@@ -111,28 +111,52 @@ class BacktestResult:
 
 @dataclass(slots=True)
 class _Order:
-    """An order held in ADJUSTED shares, the ledger's unit (Lead revision 3).
+    """An order kept as its sizing inputs, turned into raw shares at the bar it fills on.
 
-    It is turned into raw shares only at the bar it fills on, with that bar's
-    ``price_factor``, so an order deferred across an ex-date keeps its size.
+    Sizing is done on raw prices directly (Lead, HIGH-NEW): the target is
+    ``floor(budget / raw open)`` with the raw open the placement bar's adjusted
+    open over the fill bar's ``price_factor``. At the placement bar that is the
+    raw open itself; across an ex-date it is that open restated (revision 3),
+    so a deferred order keeps its size without a round trip through a factor.
     """
 
     side: Side
     instrument_id: str
-    wanted: Decimal  # the target holding, adjusted shares, before the raw floor
-    held: Decimal  # the holding when the order was placed, adjusted shares
+    budget: Decimal  # weight x equity at the placement bar's open, VND
+    placed_open: Decimal  # the placement bar's adjusted open
+    held: Decimal  # raw shares held when the order was placed
+    held_factor: Decimal  # the price_factor ``held`` is counted at
     exit: bool  # sell the whole holding, whatever it is at the fill
     due: int  # session index from which T+2 lets it fill
     lot: Decimal  # the lot, in raw shares
 
 
+@dataclass(frozen=True, slots=True)
+class _Lot:
+    """A batch of shares as the exchange counts them: raw, at the factor they were bought at."""
+
+    raw: Decimal
+    factor: Decimal
+    usable: int  # session index from which T+2 lets it be sold
+
+    def raw_at(self, factor: Decimal) -> Decimal:
+        """The batch in raw shares at another factor: multiplied first, exact when unchanged."""
+        return self.raw if factor == self.factor else self.raw * factor / self.factor
+
+
 @dataclass(slots=True)
 class _Book:
-    """Cash and holdings, with what T+2 has not yet released."""
+    """Cash and holdings, with what T+2 has not yet released.
+
+    Holdings are kept in raw shares with the factor they were bought at, not as
+    adjusted shares (raw / factor): converting back would round-trip through a
+    division at 28 digits and floor 100 shares to 99.99...9 (HIGH-NEW). The
+    adjusted quantity is ``raw / factor``, and valuation multiplies first.
+    """
 
     settled: Decimal
     pending: list[tuple[Decimal, int]] = field(default_factory=list)  # (cash, usable from)
-    holdings: dict[str, list[tuple[Decimal, int]]] = field(default_factory=dict)  # adjusted, from
+    holdings: dict[str, list[_Lot]] = field(default_factory=dict)
 
     def release(self, index: int) -> None:
         self.settled += sum((cash for cash, usable in self.pending if usable <= index), Decimal(0))
@@ -141,9 +165,21 @@ class _Book:
     def cash(self) -> Decimal:
         return self.settled + sum((cash for cash, _ in self.pending), Decimal(0))
 
-    def held(self, name: str, index: int | None = None) -> Decimal:
+    def held_raw(self, name: str, factor: Decimal, index: int | None = None) -> Decimal:
+        """Raw shares of ``name`` at ``factor``; only those sellable at ``index`` if given."""
         return sum(
-            (q for q, usable in self.holdings.get(name, ()) if index is None or usable <= index),
+            (
+                lot.raw_at(factor)
+                for lot in self.holdings.get(name, ())
+                if index is None or lot.usable <= index
+            ),
+            Decimal(0),
+        )
+
+    def value(self, name: str, adjusted_price: Decimal) -> Decimal:
+        """The holding marked at an adjusted price: raw x price / factor, multiplied first."""
+        return sum(
+            (lot.raw * adjusted_price / lot.factor for lot in self.holdings.get(name, ())),
             Decimal(0),
         )
 
@@ -158,17 +194,21 @@ class _Book:
         else:
             self.pending.append((cash, usable))
 
-    def take(self, name: str, adjusted: Decimal) -> None:
-        # Settled shares only, oldest first; the caller has checked they suffice.
-        left = adjusted
-        kept: list[tuple[Decimal, int]] = []
+    def add(self, name: str, raw: Decimal, factor: Decimal, usable: int) -> None:
+        self.holdings.setdefault(name, []).append(_Lot(raw, factor, usable))
 
-        for q, usable in sorted(self.holdings.get(name, ()), key=lambda batch: batch[1]):
-            used = min(q, left)
+    def take(self, name: str, raw: Decimal, factor: Decimal) -> None:
+        # Oldest first, in raw shares at ``factor``; the caller has checked they suffice.
+        left = raw
+        kept: list[_Lot] = []
+
+        for lot in sorted(self.holdings.get(name, ()), key=lambda batch: batch.usable):
+            here = lot.raw_at(factor)
+            used = min(here, left)
             left -= used
 
-            if q - used > 0:
-                kept.append((q - used, usable))
+            if here - used > 0:
+                kept.append(_Lot(here - used, factor, lot.usable))
 
         self.holdings[name] = kept
 
@@ -258,8 +298,12 @@ def run_backtest(
             if bar is not None:
                 marks[name] = bar.close
 
-        equity[session] = book.cash() + sum(
-            (book.held(name) * marks.get(name, Decimal(0)) for name in book.holdings), Decimal(0)
+        equity[session] = _plain(
+            book.cash()
+            + sum(
+                (book.value(name, marks.get(name, Decimal(0))) for name in book.holdings),
+                Decimal(0),
+            )
         )
 
     period_returns = _periods(opens, sessions, equity)
@@ -293,7 +337,7 @@ def run_backtest(
         finished_at=datetime.now(UTC),
     )
 
-    return BacktestResult(trades, equity, period_returns, book.cash(), run)
+    return BacktestResult(trades, equity, period_returns, _plain(book.cash()), run)
 
 
 def experiment_name(dataset_id: str, constructor: str | None) -> str:
@@ -376,7 +420,7 @@ def _value(
     for name in book.holdings:
         bar = bars.get(name)
         price = (bar.open if open_ else bar.close) if bar is not None else marks.get(name)
-        total += book.held(name) * (price or Decimal(0))
+        total += book.value(name, price or Decimal(0))
 
     return total
 
@@ -390,7 +434,7 @@ def _orders(
     capital: Decimal,
     config: BacktestConfig,
 ) -> list[_Order]:
-    """Turn target weights into orders at fill session i, held in adjusted shares.
+    """Turn target weights into orders at fill session i.
 
     Capital is the equity at the fill bar's open, the price the order is sized
     at, so a rebalance to unchanged weights trades nothing. An order whose raw
@@ -406,35 +450,37 @@ def _orders(
         if bar is None:
             continue
 
-        held = book.held(name)
-        wanted = Decimal(str(weights.get(name, 0.0))) * capital / bar.open
-        wanted_raw = _whole(wanted * bar.price_factor)
-        held_raw = held * bar.price_factor
+        factor = bar.price_factor
+        budget = Decimal(str(weights.get(name, 0.0))) * capital
+        wanted_raw = _whole(budget / (bar.open / factor))
+        held_raw = book.held_raw(name, factor)
 
         if wanted_raw == held_raw:
             continue
 
         side: Side = "buy" if wanted_raw > held_raw else "sell"
+        exit_ = side == "sell" and wanted_raw == 0
         # Selling to a target of no raw share is a full exit: it is not lotted.
-        orders.append(_Order(side, name, wanted, held, side == "sell" and wanted_raw == 0, i, lot))
+        orders.append(_Order(side, name, budget, bar.open, held_raw, factor, exit_, i, lot))
 
     return orders
 
 
 def _sized(order: _Order, bar: Bar, book: _Book) -> Decimal:
-    """The order's raw target at a fill bar: its adjusted size at that bar's factor.
+    """The order's raw target at a fill bar, sized on raw prices directly.
 
-    A full exit is whatever is held then, times the factor: after a cash
-    dividend the adjusted ledger may hold a fractional raw count, which is sold
+    A full exit is whatever is held then: after a cash dividend the holding
+    restated at today's factor may be a fractional raw count, which is sold
     whole so the cash matches the holding's value.
     """
     factor = bar.price_factor
 
     if order.exit:
-        return book.held(order.instrument_id) * factor
+        return book.held_raw(order.instrument_id, factor)
 
-    wanted_raw = _whole(order.wanted * factor)
-    held_raw = order.held * factor
+    wanted_raw = _whole(order.budget / (order.placed_open / factor))
+    held = order.held
+    held_raw = held if factor == order.held_factor else held * factor / order.held_factor
     return wanted_raw - held_raw if order.side == "buy" else held_raw - wanted_raw
 
 
@@ -540,16 +586,16 @@ def _fill(
         )
 
         if order.side == "sell":
-            sellable = book.held(order.instrument_id, i) * bar.price_factor
+            sellable = book.held_raw(order.instrument_id, bar.price_factor, i)
 
             if sellable < quantity:
                 # T+2: wait for the shares this sale needs (rule 2).
-                order.due = _shares_due(book, order.instrument_id, quantity / bar.price_factor, i)
+                order.due = _shares_due(book, order.instrument_id, quantity, bar.price_factor, i)
                 log(Decimal(0), "t2_deferral")
                 deferred.append(order)
                 continue
 
-            book.take(order.instrument_id, quantity / bar.price_factor)
+            book.take(order.instrument_id, quantity, bar.price_factor)
             book.credit(quantity * raw_open * (1 - legs.sell), i + settle_days, i)
             log(quantity, reason, flags)
             continue
@@ -572,9 +618,7 @@ def _fill(
 
         if quantity > 0:
             book.settled -= cost
-            book.holdings.setdefault(order.instrument_id, []).append(
-                (quantity / bar.price_factor, i + settle_days)
-            )
+            book.add(order.instrument_id, quantity, bar.price_factor, i + settle_days)
 
         log(quantity, reason, flags if quantity > 0 else frozenset())
 
@@ -657,7 +701,7 @@ def _exits(
             continue
 
         raw_open, raw_close = bar.open / bar.price_factor, bar.close / bar.price_factor
-        held = book.held(name) * bar.price_factor
+        held = book.held_raw(name, bar.price_factor)
 
         if _announced(dataset, name, session):
             band = _band(dataset, sessions, i, bar, rules)
@@ -670,7 +714,7 @@ def _exits(
                 quantity, reason = _capped(dataset, sessions, i, name, bar, held, held, config)
 
                 if quantity > 0:
-                    book.take(name, quantity / bar.price_factor)
+                    book.take(name, quantity, bar.price_factor)
                     book.credit(quantity * raw_open * (1 - legs.sell), i + settle_days, i)
                     trades.append(
                         _trade(
@@ -686,7 +730,7 @@ def _exits(
                         )
                     )
 
-        rest = book.held(name) * bar.price_factor
+        rest = book.held_raw(name, bar.price_factor)
 
         if rest > 0:
             book.holdings.pop(name)
@@ -777,15 +821,15 @@ def _floor(quantity: Decimal, lot: Decimal) -> Decimal:
     return (quantity / lot).to_integral_value(ROUND_FLOOR) * lot
 
 
-def _shares_due(book: _Book, name: str, adjusted: Decimal, i: int) -> int:
-    """The first session index at which ``adjusted`` shares of ``name`` are sellable."""
+def _shares_due(book: _Book, name: str, raw: Decimal, factor: Decimal, i: int) -> int:
+    """The first session index at which ``raw`` shares of ``name`` at ``factor`` are sellable."""
     total = Decimal(0)
 
-    for q, usable in sorted(book.holdings.get(name, ()), key=lambda batch: batch[1]):
-        total += q
+    for lot in sorted(book.holdings.get(name, ()), key=lambda batch: batch.usable):
+        total += lot.raw_at(factor)
 
-        if total >= adjusted:
-            return max(usable, i)
+        if total >= raw:
+            return max(lot.usable, i)
 
     return i
 
