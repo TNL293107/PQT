@@ -159,13 +159,14 @@ returns are pure noise (seeded), from which the best in-sample is picked. On it:
 | --- | --- |
 | Out-of-sample | the in-sample winner's OOS mean ≈ 0 (not its IS mean) |
 | Walk-forward | selected-configuration returns ≈ 0 across folds |
-| Deflated Sharpe | on pure noise, the winner's DSR < 0.95 although its raw Sharpe is high |
-| PBO via CSCV | pure noise: \|PBO − 0.5\| ≤ 0.25; a memorised library (demeaned series): PBO ≥ 0.9 (ADR-040) |
+| Deflated Sharpe | on pure noise over 200 seeds, DSR ≥ 0.95 on at most 5% although the raw Sharpe is high |
+| PBO via CSCV | pure noise over 200 seeds: mean PBO in [0.45, 0.55]; a memorised library (demeaned series): PBO ≥ 0.9 (ADR-040) |
 | Perturbation | the winner's edge collapses under small changes |
 
 **The genuine control.** A synthetic strategy with a planted, persistent edge
-(returns = signal + noise, per-period signal-to-noise 1.0, N = 20, T = 24):
-DSR ≥ 0.95, PBO ≤ 0.1, OOS mean > 0 (ADR-040). A method that flags this one is broken in the other direction.
+(returns = signal + noise, per-period signal-to-noise 2.0, N = 20, T = 16
+in-sample): over 200 seeds, DSR ≥ 0.95 on at least 90% and PBO ≤ 0.1 on at least 85%
+(ADR-040). A method that flags this one is broken in the other direction.
 
 **Hand values.** DSR on a small case computed from the published formula by
 hand; CSCV on a tiny matrix (e.g. 4 strategies × 8 periods, S = 4) with every

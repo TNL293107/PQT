@@ -39,7 +39,9 @@ time cuts it further. A number computed from 3 periods is noise presented as a r
   - It is the last `holdout` periods of the window, default **8**.
   - It is fixed before the first backtest trial of the experiment, in a new
     `research.experiments.holdout_periods` column (a backend migration).
-  - The Tester checks the experiment's `created_at_utc` against the earliest run's
+  - A backtest run is **refused** unless its experiment already exists with `holdout_periods`
+    set. `insert_run`'s auto-create therefore never makes a backtest experiment.
+  - The Tester also checks the experiment's `created_at_utc` against the earliest run's
     `started_at_utc`.
   - **Only the OOS job reads the holdout periods.** Every other method runs on the in-sample
     window, so the holdout is looked at exactly once.
@@ -75,8 +77,14 @@ time cuts it further. A number computed from 3 periods is noise presented as a r
      says so.
 4. **Regime split.**
    - The regime is defined ex ante from the dataset itself, because no index series is
-     exported: the equal-weight mean of the members' adjusted closes, above or below its
-     trailing `regime_lookback`-session mean (default **60**).
+     exported:
+     - Take the equal-weight mean of the members' daily adjusted returns, and cumulate it into
+       an index. This avoids a mean of price levels, which high-priced names and membership
+       changes would distort.
+     - The regime is that index above or below its trailing `regime_lookback`-session mean
+       (default **60**).
+   - The dataset request needs `history_sessions` ≥ `regime_lookback`. Otherwise the early
+     periods are absent from the split.
    - A period's regime is the state at its starting rebalance session t, read point in time.
    - It is never derived from the strategy's returns.
    - Output: per-regime mean, Sharpe and period count.
@@ -114,19 +122,26 @@ time cuts it further. A number computed from 3 periods is noise presented as a r
 
 ### Controls first
 
-Before any method runs on real trials, it must pass synthetic controls. They are seeded and use
-invented numbers only (ADR-041). The defaults are N = 20 and T = 24.
+Before any method runs on real trials, it must pass synthetic controls. They use invented
+numbers only (ADR-041).
+- N = 20 trials.
+- T = 16 in-sample periods, the window the methods run on, plus 8 holdout periods for OOS.
+- A single seed passes or fails by luck: with S = 4, PBO takes only seven values. So the noise
+  and genuine controls are **statistics over K = 200 fixed seeds**. QA + QC checked the
+  thresholds below by simulating the formulas above.
 
-- **Pure noise.** Each method:
-  - PBO: |PBO − 0.5| ≤ 0.25.
-  - DSR: < 0.95.
-  - OOS mean: within 2 standard errors of 0.
-  - Walk-forward mean: within 2 standard errors of 0.
-  - Perturbation: the edge collapses.
-- **Memorised library.** Each series is demeaned to zero over the full window, so the in-sample
-  winner is the out-of-sample loser. PBO ≥ 0.9.
-- **Genuine edge.** One trial carries a persistent mean, at a per-period signal-to-noise ratio
-  of 1.0, among noise trials. Required: PBO ≤ 0.1, DSR ≥ 0.95, and OOS mean > 0.
+- **Pure noise**, over the K seeds:
+  - mean PBO in [0.45, 0.55];
+  - the share of seeds with DSR ≥ 0.95 is at most 5%;
+  - mean OOS return and mean walk-forward return within 2 standard errors of 0;
+  - perturbation: the edge collapses.
+- **Memorised library**, single seed: each series is demeaned to zero over the full window, so
+  the in-sample winner is the out-of-sample loser. PBO ≥ 0.9.
+- **Genuine edge:** one trial carries a persistent mean at a per-period signal-to-noise ratio
+  of **2.0**, among noise trials. Over the K seeds:
+  - the share with DSR ≥ 0.95 is at least 90%;
+  - the share with PBO ≤ 0.1 is at least 85%.
+  - On every seed, OOS mean > 0.
 - **Hand values.**
   - DSR on a small case, computed from the formula above.
   - CSCV on a matrix of T = 8 rows by N = 4 trials with S = 4, all 6 combinations enumerated by
