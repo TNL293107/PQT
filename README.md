@@ -15,15 +15,17 @@ Phase 0–4                     COMPLETE
 Research Foundation Upgrade   COMPLETE      ← Gates A and B passed 2026-10-11
 Phase 5                       COMPLETE      ← Market Intelligence Terminal, declared 2026-10-13
 Phase 6                       COMPLETE      ← point-in-time fundamentals, declared 2026-10-22
-Phase 7–20                    PLANNED
+Phase 7                       COMPLETE      ← factor research platform, declared 2026-12-08
+Phase 8                       IN PROGRESS   ← backtesting and research validation, sprints 12–13
+Phase 9–20                    PLANNED
 ```
 
 |              |                                                              |
 | ------------ | ------------------------------------------------------------ |
-| **Complete** | Phases 0–6, and the Research Foundation Upgrade (U1–U10)      |
-| **Current**  | Sprint 9 — Phase 7 foundations ([sprint plan](docs/roadmap/sprints-8-10-plan.md)) |
+| **Complete** | Phases 0–7, and the Research Foundation Upgrade (U1–U10)      |
+| **Current**  | Sprint 12 — Phase 8, the event-driven backtester ([sprint plan](docs/roadmap/sprint-12-13-plan.md)) |
 | **Runs**     | `docker compose up --build` — four services, health-gated     |
-| **Tests**    | 1,273 unit, 206 integration, 306 React, 293 Python (14 Qlib skipped) (2026-10-22, [sprint 8 evidence](docs/roadmap/evidence/sprint-8.md)) |
+| **Tests**    | 1,459 unit, 214 integration, 318 React, 495 Python (13 Qlib skipped) (2026-11-29, [Phase 7 definition of done](docs/roadmap/phase-7-definition-of-done.md)) |
 | **Licence**  | Proprietary. Public to read, not to reuse.                    |
 
 **The caveat that mattered, and where it now stands.** Phases 2–4 were built,
@@ -81,7 +83,12 @@ adjusted closes (`breadth VN30`), and watchlists and saved workspaces (`wl`,
 CLI call. All of it covered by tests that run against real containers, not
 mocks.
 
-**What does not exist.** Fundamentals, news, screening, a backtester, portfolio,
+Since then, point-in-time fundamentals (Phase 6) and a factor research platform
+(Phase 7) have been added: labelled datasets, versioned cross-sectional
+transforms, a queued factor-evaluation job, probability calibration and
+expected value, all recorded as counted, reproducible trials.
+
+**What does not exist.** News, screening, a backtester (in progress), portfolio,
 risk, orders, broker integration, AI. Two qualifications matter more than the
 list. Real data is narrow: daily CafeF bars for the VN30 names, VN30 membership
 from August 2024, and the entitlements found so far — history before a name's
@@ -91,7 +98,23 @@ watchlists and workspaces, behind an operator key
 data still changes only through the CLI and the host's scheduled ingestion,
 until authentication arrives in Phase 19.
 
-## Current work — sprints 6 and 7, point-in-time fundamentals
+## Current work — sprints 12 and 13, Phase 8
+
+**Phase 8 — backtesting and research validation, opened 2026-12-08**
+([plan](docs/roadmap/sprint-12-13-plan.md)). Sprint 12 builds an event-driven
+backtester under Vietnamese market rules: next-open fills, T+2, lots, locked
+limits and costs. Its rules go in
+ADR-039, which is under review. Sprint 13 adds walk-forward, out-of-sample, perturbation, the
+Deflated Sharpe Ratio and PBO, each proven first on a synthetic overfit control.
+On about 24 monthly rebalances of at most 30 names, every result is exploratory.
+
+**Phase 7 — factor research platform, complete**, declared by the operator on
+8 December 2026 against its [definition of done](docs/roadmap/phase-7-definition-of-done.md).
+The [VN30 factor report](docs/roadmap/evidence/phase-7-vn30-report.md) is
+generated from 14 recorded trials on a schema 7 dataset, with the trial count
+beside every number and no ranking by significance.
+
+## Phase 6 — sprints 6 to 8, point-in-time fundamentals (complete)
 
 **Phase 6 — sprint 6 items complete 2026-10-19.** Its source is settled in
 [ADR-029](docs/architecture/decisions/ADR-029-fundamentals-source.md). The

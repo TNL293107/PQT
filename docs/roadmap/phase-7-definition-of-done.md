@@ -65,3 +65,9 @@ and is superseded where this table says so. Every live step had the Moderator's 
   - The dataset id and version were reused.
   - The worker image records no code commit.
   - The reproduction ran on one machine only.
+
+## Closing
+
+**Sprint 11.6 (2026-11-29).** All nine criteria have evidence; criteria 1, 4, 5, 7, 8 and 9
+were re-evidenced at the sprint 11.6 close (above). The operator declared **Phase 7 complete on
+2026-12-08** and opened Phase 8 (sprints 12–13, `sprint-12-13-plan.md`).
