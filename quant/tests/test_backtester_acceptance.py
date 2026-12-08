@@ -59,13 +59,6 @@ from personal_quant.research.history import LookAheadError, PointInTimeHistory
 from personal_quant.research.protocols import Lookback
 from synthetic import SyntheticBar, SyntheticDataset, weekdays, write_dataset
 
-pytestmark = pytest.mark.xfail(
-    strict=True,
-    reason="sprint 12 backtester not built yet (ADR-039)",
-    # ImportError only: an engine that imports but computes wrongly must go red.
-    raises=ImportError,
-)
-
 SESSIONS = weekdays(date(2027, 1, 4), 12)
 DATASET = "b0a1c2d3e4f50617"
 BIG = 10_000_000  # volume: the cap never binds unless a test lowers it
