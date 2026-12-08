@@ -19,15 +19,20 @@ names only by agreement with QA + QC, so these stay the oracle:
   ``targets``
   maps each rebalance session t to target weights ``{instrument: weight}``
   (non-negative, summing to at most 1, rule 9). The weights are the
-  ``PortfolioConstructor``'s output; the harness and the signal sit upstream
-  and are tested elsewhere, except the look-ahead row below.
+  ``PortfolioConstructor``'s output. ``targets`` may instead be a callable
+  ``weigh(history: PointInTimeHistory) -> {instrument: weight}``, called at
+  each session of the keyword ``rebalances`` with a history cut at that
+  session and the keyword ``lookback`` (rule 1: a read after t raises
+  ``LookAheadError``).
 * ``BacktestResult``: ``trades`` (``list[Trade]``), ``equity``
   (``dict[date, Decimal]``, marked at each close), ``period_returns``
-  (``list[PeriodReturn]``, rebalance to rebalance), ``cash`` (final, VND).
+  (``list[PeriodReturn]``, rebalance to rebalance), ``cash`` (final, VND),
+  ``run`` (the ``RunRecord`` of rule 10, ``research.experiments``).
 * ``Trade``: ``session``, ``instrument_id``, ``side`` (``"buy"``/``"sell"``),
   ``target_quantity``, ``filled_quantity``, ``price`` (the raw fill price),
   ``reason`` (why filled differs from target: ``"lot"``, ``"cap"``, ``"lock"``,
-  ``"t2_deferral"``, ``"cash"``, or ``None``), ``flags`` (a set: ``"near_band"``
+  ``"t2_deferral"``, ``"cash"``, or ``None``; a deferred order is logged at
+  each session it could not fill, with ``filled_quantity`` 0), ``flags`` (a set: ``"near_band"``
   for a fill within two ticks of a band edge, ``"closed_at_limit"`` for a fill
   on a day that closes at the limit, ``"close_fill"`` for rule 8's exception).
 
@@ -49,12 +54,16 @@ import pytest
 
 from personal_quant.analytics.calibration import CostModel
 from personal_quant.research.datasets import CanonicalDataset, LocalDatasetProvider
+from personal_quant.research.experiments import parameters_hash
+from personal_quant.research.history import LookAheadError, PointInTimeHistory
+from personal_quant.research.protocols import Lookback
 from synthetic import SyntheticBar, SyntheticDataset, weekdays, write_dataset
 
 pytestmark = pytest.mark.xfail(
     strict=True,
     reason="sprint 12 backtester not built yet (ADR-039)",
-    raises=(ImportError, AssertionError),
+    # ImportError only: an engine that imports but computes wrongly must go red.
+    raises=ImportError,
 )
 
 SESSIONS = weekdays(date(2027, 1, 4), 12)
@@ -125,6 +134,19 @@ def test_an_order_for_250_shares_fills_200_and_the_rest_stays_cash(tmp_path: Pat
     assert result.cash == Decimal("500000")
 
 
+def test_a_buy_the_cash_cannot_cover_after_costs_is_cut_for_cash(tmp_path: Path) -> None:
+    # Capital 1,000,000 at 10,000: the target is 100 shares. The buy leg costs
+    # 0.0015 + 0.002/2 + 0.0005 = 0.3%, so 100 shares need 1,003,000: no lot is
+    # affordable, nothing fills, and the reason is "cash", not "lot".
+    dataset = _write(tmp_path, _flat("aaa", "10000"))
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 1.0}}, costs=COSTS, capital="1000000")
+
+    buy = _fills(result, "buy")[0]
+    assert (buy.target_quantity, buy.filled_quantity, buy.reason) == (100, 0, "cash")
+    assert result.cash == Decimal("1000000")
+
+
 # --- T+2 (rule 2): usable from the open of f+3 ---------------------------------
 
 
@@ -151,8 +173,13 @@ def test_sale_cash_from_f_is_not_spent_before_the_open_of_f_plus_3(tmp_path: Pat
 
     result = _run(dataset, targets)
 
-    bbb = [t for t in _fills(result, "buy") if t.instrument_id == "bbb" and t.filled_quantity > 0]
-    assert bbb[0].session == SESSIONS[7]
+    bbb = [t for t in _fills(result, "buy") if t.instrument_id == "bbb"]
+    deferred = [t for t in bbb if t.filled_quantity == 0]
+    filled = [t for t in bbb if t.filled_quantity > 0]
+    assert deferred
+    assert {t.reason for t in deferred} == {"t2_deferral"}
+    assert all(t.session < SESSIONS[7] for t in deferred)
+    assert filled[0].session == SESSIONS[7]
 
 
 def test_a_buy_needing_unsettled_cash_is_deferred_and_rechecked_at_f_plus_3(tmp_path: Path) -> None:
@@ -325,6 +352,30 @@ def test_holding_through_an_invented_bonus_changes_equity_only_by_the_market(
             Decimal("10000"),
             volume=BIG,
             price_factor=Decimal("0.5") if i < 6 else Decimal("1"),
+        )
+        for i, s in enumerate(SESSIONS)
+    ]
+    dataset = _write(tmp_path, bars)
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}})
+
+    assert result.equity[SESSIONS[5]] == result.equity[SESSIONS[6]]
+
+
+def test_a_cash_dividend_is_not_credited_on_top_of_the_adjusted_series(
+    tmp_path: Path,
+) -> None:
+    # An invented cash dividend of 500 on a raw 10,000 at session 6: the raw
+    # price drops to 9,500 and the factor before the ex-date is 0.95, so the
+    # adjusted series is flat at 9,500. The adjusted series already carries the
+    # dividend; crediting it as cash too would lift equity at the ex-date.
+    bars = [
+        SyntheticBar(
+            "aaa",
+            s,
+            Decimal("9500"),
+            volume=BIG,
+            price_factor=Decimal("0.95") if i < 6 else Decimal("1"),
         )
         for i, s in enumerate(SESSIONS)
     ]
@@ -513,13 +564,47 @@ def test_a_strategy_reading_a_bar_after_t_is_refused(tmp_path: Path) -> None:
     # session not in the dataset's rebalance grid, or a weight function reading
     # t+1, is refused; here: a target dated after the last session.
     dataset = _write(tmp_path, _flat("aaa", "10000"))
-    from personal_quant.research.history import LookAheadError
-
     with pytest.raises((LookAheadError, ValueError)):
         _run(dataset, {date(2099, 1, 1): {"aaa": 1.0}})
 
 
-def test_the_run_reproduces_and_records_its_dataset(tmp_path: Path) -> None:
+def test_a_weight_function_reading_a_later_bar_of_the_dataset_is_refused(
+    tmp_path: Path,
+) -> None:
+    # Session 2's bar exists, but at rebalance session 1 it is the future: a
+    # weight function that reads it is refused by the harness (rule 1).
+    dataset = _write(tmp_path, _flat("aaa", "10000"))
+
+    def peek(history: PointInTimeHistory) -> Mapping[str, float]:
+        history.bar("aaa", SESSIONS[2])
+        return {"aaa": 1.0}
+
+    e = _engine()
+    config = e.BacktestConfig(costs=FREE, participation=1.0, initial_capital=Decimal("10000000"))
+
+    with pytest.raises(LookAheadError):
+        e.run_backtest(dataset, peek, config, rebalances=[SESSIONS[1]], lookback=Lookback(2))
+
+
+def test_the_run_is_recorded_as_a_backtest_trial_of_its_dataset(tmp_path: Path) -> None:
+    # Rule 10: strategy "backtest", the costs, cap and capital in params, the
+    # dataset's content hash. A changed cost is a new trial of the same
+    # experiment: its params hash differs.
+    dataset = _write(tmp_path, _flat("aaa", "10000"))
+    targets = {SESSIONS[0]: {"aaa": 0.5}}
+
+    free = _run(dataset, targets).run
+    costed = _run(dataset, targets, costs=COSTS).run
+
+    assert free.strategy == "backtest"
+    assert free.content_hash == dataset.manifest.content_hash
+    assert free.dataset_id == DATASET
+    assert {"costs", "participation", "initial_capital"} <= set(free.parameters)
+    assert free.experiment == costed.experiment
+    assert parameters_hash(free.parameters) != parameters_hash(costed.parameters)
+
+
+def test_the_run_reproduces(tmp_path: Path) -> None:
     dataset = _write(tmp_path, _flat("aaa", "10000"))
     targets = {SESSIONS[0]: {"aaa": 0.5}, SESSIONS[4]: {}}
 
