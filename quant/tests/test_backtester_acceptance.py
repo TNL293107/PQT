@@ -408,13 +408,15 @@ def test_an_exit_locked_at_its_last_open_closes_at_the_last_member_close(
     ]
 
 
+@pytest.mark.parametrize("announced", [SESSIONS[7], SESSIONS[8]], ids=["on_last", "after"])
 def test_an_exit_not_announced_in_time_closes_at_the_last_member_close(
-    tmp_path: Path,
+    tmp_path: Path, announced: date
 ) -> None:
-    # The removal is announced only at session 8, after the last member session:
-    # selling at session 7's open (20,500) would use what was not yet known, so
-    # all 200 close at session 7's close, 20,000, flagged "close_fill".
-    dataset = _leaver(tmp_path, last_open="20500", announced=SESSIONS[8])
+    # The removal is announced on the last member session (7) or after it (8);
+    # rule 8 needs it strictly earlier. Selling at session 7's open (20,500)
+    # would use what was not yet known, so all 200 close at session 7's close,
+    # 20,000, flagged "close_fill".
+    dataset = _leaver(tmp_path, last_open="20500", announced=announced)
     result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}})
 
     sold = [t for t in _fills(result, "sell") if t.filled_quantity > 0]
