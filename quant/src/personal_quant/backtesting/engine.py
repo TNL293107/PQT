@@ -309,7 +309,9 @@ def _plan(
             raise ValueError(f"Rebalance {t} is not a session of this dataset.")
 
         if any(weight < 0 for weight in weights.values()) or sum(weights.values()) > 1 + _TOLERANCE:
-            raise ValueError(f"Weights at {t} must be non-negative and sum to at most 1.")
+            raise ValueError(
+                f"Each weight at {t} must be non-negative, and the weights sum to at most 1."
+            )
 
         members = dataset.members_on(t)
 
