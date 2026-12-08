@@ -113,18 +113,12 @@ jobs:
       - name: Install
         run: npm ci
 
-      # Fails on any high or critical advisory except those allowed below.
-      # GHSA-fc5q-39xc-vjpf (picomatch ReDoS, <=4.0.7): no fixed picomatch is
-      # published, and npm's only fix is a vite major downgrade. picomatch is
-      # dev-only (vite/vitest globbing our own paths; `npm ls picomatch
-      # --omit=dev` is empty), so it never ships. Remove it from ALLOWED once
-      # picomatch publishes a fixed release. A package passes only when every
-      # high/critical advisory reaching it, through its `via` chain, is allowed.
+      # Fails on any high or critical advisory not in ALLOWED (empty; an entry needs its advisory id and a reason).
       - name: Audit dependencies
         run: |
           npm audit --json > audit.json || true
           node - audit.json <<'EOF'
-          const ALLOWED = new Set(["GHSA-fc5q-39xc-vjpf"]);
+          const ALLOWED = new Set();
           const audit = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
           if (!audit.vulnerabilities) {
             console.error("npm audit gave no vulnerability report:", audit.error ?? audit);
