@@ -103,9 +103,8 @@ until authentication arrives in Phase 19.
 **Phase 8 — backtesting and research validation, opened 2026-12-08**
 ([plan](docs/roadmap/sprint-12-13-plan.md)). Sprint 12 builds an event-driven
 backtester under Vietnamese market rules: next-open fills, T+2, lots, locked
-limits and costs. Its rules are in
-[ADR-039](docs/architecture/decisions/ADR-039-backtester-semantics.md), which is
-under review. Sprint 13 adds walk-forward, out-of-sample, perturbation, the
+limits and costs. Its rules go in
+ADR-039, which is under review. Sprint 13 adds walk-forward, out-of-sample, perturbation, the
 Deflated Sharpe Ratio and PBO, each proven first on a synthetic overfit control.
 On about 24 monthly rebalances of at most 30 names, every result is exploratory.
 
