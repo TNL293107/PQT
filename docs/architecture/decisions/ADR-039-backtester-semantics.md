@@ -92,7 +92,7 @@ trial.** The rules:
    - A held name that leaves the universe is sold at the **open of its last member session**,
      under rules 4–6. This holds when its removal was announced before that session
      (`removal_announced_on` strictly earlier than that session, ADR-025), so the sale uses
-     nothing it could not know. A notice dated on the last member session itself falls back.
+     nothing it could not know. A notice dated on the last member session itself falls back to the last member close.
    - The position is closed at its **last member close**, net of sell costs, and flagged in the
      trade log, when:
      - the removal was not announced in time;
