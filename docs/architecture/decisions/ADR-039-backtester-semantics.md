@@ -48,9 +48,14 @@ trial.** The rules:
    - The fill price is the open, which is a printed price, so it is always inside the band.
    - The band rule therefore reduces to a lock rule. A **buy does not fill when the open is at
      the ceiling**, and a **sell does not fill when the open is at the floor**.
-   - "At" means within one tick of the band edge. The band is the reference (the previous
-     adjusted close) × (1 ± `PriceLimit`), rounded with the `TickSchedule` rule the inspector
-     uses.
+   - The lock is judged on **raw** prices, because bands and ticks apply to traded prices.
+     The dataset's bars are adjusted, and `bars.parquet` carries each bar's `price_factor`.
+     The Python reader must expose it (today it drops it), and raw = adjusted / `price_factor`.
+   - "At" means within one tick of the band edge. The band is the reference × (1 ± `PriceLimit`),
+     rounded with the `TickSchedule` rule the inspector uses. The reference is the previous
+     raw close, or the restated reference on an ex-date (ADR-014).
+   - QA + QC found this in review (B1, 2026-12-08). Adjusted prices would test the wrong number
+     before every ex-date and pick the wrong tick band.
    - A day that opens inside the band fills, even if it later closes at the limit. Daily bars
      cannot say more, and the trade log flags such days.
 5. **Costs.** One cost model in the system: ADR-037's `CostModel`, split per leg.
