@@ -1,9 +1,9 @@
 """Sprint 12 acceptance for the backtester (ADR-039), written by QA + QC before the code.
 
-The engine has landed. A rule it does not implement yet carries its own
-``xfail(strict=True)`` with the reason, so the marker turns red the moment the
-rule is built and Dev removes it. Every number is invented (ADR-041); none is
-a real price.
+Every test here runs against the engine. A rule decided before its code (today:
+REVISION 3) gets its test first, marked ``xfail(strict=True)`` with the
+failure expected and the reason, until the rule lands and Dev removes it.
+Every number is invented (ADR-041); none is a real price.
 
 The interface, in ``personal_quant.backtesting.engine``. Change the names only
 by agreement with QA + QC, so these stay the oracle:
@@ -23,9 +23,15 @@ by agreement with QA + QC, so these stay the oracle:
     moves raw qty x raw price = adjusted qty x adjusted price.
   ``run_backtest`` raises ``ValueError`` for a dataset with any name off HOSE
   (rule 3), and for a negative weight or weights summing above 1 (rule 9).
-* ``run_backtest(dataset, targets, config, *, settle_days=3) -> BacktestResult``.
+* ``run_backtest(dataset, targets, config, *, settle_days=3, rebalances=None,
+  lookback=None, constructor=None) -> BacktestResult``.
   ``settle_days`` is how many sessions after a fill its shares and cash are
   usable (3: the open of f+3, ADR-039 rule 2); the reconciliation passes 0.
+  ``constructor`` names the ``PortfolioConstructor`` in the run's parameters
+  and in its experiment, ``backtest/{dataset_id}/{constructor}`` in lower
+  snake_case (rule 10, Lead decision C as REVISION 3 restates it). Fixed
+  weight targets are named ``fixed_targets``; a weight function without a
+  ``constructor`` is refused.
   ``targets``
   maps each rebalance session t to target weights ``{instrument: weight}``
   (non-negative, summing to at most 1, rule 9). The weights are the
@@ -39,10 +45,13 @@ by agreement with QA + QC, so these stay the oracle:
   (``list[PeriodReturn]``, rebalance to rebalance), ``cash`` (final, VND),
   ``run`` (the ``RunRecord`` of rule 10, ``research.experiments``).
 * ``Trade``: ``session``, ``instrument_id``, ``side`` (``"buy"``/``"sell"``),
-  ``target_quantity`` and ``filled_quantity`` (RAW shares), ``price`` (the
-  RAW fill price, or the raw open an unfilled order was judged at),
-  ``adjusted_quantity`` and ``adjusted_price`` (the same in adjusted terms,
-  for audit),
+  ``target_quantity`` and ``filled_quantity`` (RAW shares at the fill bar),
+  ``price`` (the RAW price: the open, rule 8's last member close for a
+  ``"close_fill"``, or the open an unfilled order was judged at),
+  ``adjusted_quantity`` (``filled_quantity`` / ``price_factor``) and
+  ``adjusted_price`` (``price`` x ``price_factor``), the same fill on the
+  adjusted series the ledger keeps, for audit: their product equals
+  ``filled_quantity x price``,
   ``reason`` (why filled differs from target: ``"lot"``, ``"cap"``, ``"lock"``,
   ``"t2_deferral"``, ``"cash"``, or ``None``; a deferred order is logged at
   each session it could not fill, with ``filled_quantity`` 0), ``flags`` (a set: ``"near_band"``
@@ -57,6 +66,7 @@ differ, volume large enough that the cap never binds unless tested.
 from __future__ import annotations
 
 import importlib
+import re
 from collections.abc import Callable, Mapping
 from datetime import date
 from decimal import Decimal
@@ -82,6 +92,12 @@ Result = Any
 
 FREE = CostModel(buy_fee=0.0, sell_fee=0.0, sell_tax=0.0, spread=0.0, slippage=0.0)
 COSTS = CostModel(buy_fee=0.0015, sell_fee=0.0015, sell_tax=0.001, spread=0.002, slippage=0.0005)
+
+
+def _revision_3(raises: type[BaseException]) -> pytest.MarkDecorator:
+    # A REVISION 3 rule Dev has not built yet. Strict, and tied to the failure
+    # expected today, so any other error is red and a pass turns it red too.
+    return pytest.mark.xfail(strict=True, raises=raises, reason="REVISION 3, Dev")
 
 
 def _engine() -> Any:  # noqa: ANN401 - the module is not built yet
@@ -613,7 +629,14 @@ def test_a_weight_function_reading_a_later_bar_of_the_dataset_is_refused(
     with pytest.raises(
         LookAheadError, match=rf"read {SESSIONS[2]}, after its as-of of {SESSIONS[1]}"
     ):
-        e.run_backtest(dataset, peek, config, rebalances=[SESSIONS[1]], lookback=Lookback(2))
+        e.run_backtest(
+            dataset,
+            peek,
+            config,
+            rebalances=[SESSIONS[1]],
+            lookback=Lookback(2),
+            constructor="peek",  # REVISION 3 refuses a weight function without one
+        )
 
 
 def test_the_run_is_recorded_as_a_backtest_trial_of_its_dataset(tmp_path: Path) -> None:
@@ -634,19 +657,43 @@ def test_the_run_is_recorded_as_a_backtest_trial_of_its_dataset(tmp_path: Path) 
     assert parameters_hash(free.parameters) != parameters_hash(costed.parameters)
 
 
+# The Domain's experiment-name rule (Experiment.cs, worker/handlers.py _EXPERIMENT).
+_EXPERIMENT_NAME = re.compile(r"^[a-z0-9][a-z0-9_\-./]*\Z")
+
+
+@_revision_3(raises=AssertionError)
 def test_the_experiment_is_named_by_dataset_and_constructor(tmp_path: Path) -> None:
-    # (C): the experiment is backtest:{dataset_id}:{constructor}; a changed cost
-    # stays a trial of the same experiment, a changed constructor does not.
+    # (C), REVISION 3: backtest/{dataset_id}/{constructor}, the constructor in
+    # lower snake_case; fixed dict targets are "fixed_targets". Every name must
+    # pass the Domain's regex, or the worker cannot record the run.
     dataset = _write(tmp_path, _flat("aaa", "10000"))
     e = _engine()
     config = e.BacktestConfig(costs=FREE, participation=1.0, initial_capital=Decimal("10000000"))
     targets = {SESSIONS[0]: {"aaa": 0.5}}
 
     top = e.run_backtest(dataset, targets, config, constructor="TopQuantile").run
-    other = e.run_backtest(dataset, targets, config, constructor="Equal").run
+    fixed = e.run_backtest(dataset, targets, config).run
 
-    assert top.experiment == f"backtest:{DATASET}:TopQuantile"
-    assert other.experiment == f"backtest:{DATASET}:Equal"
+    assert top.experiment == f"backtest/{DATASET}/top_quantile"
+    assert fixed.experiment == f"backtest/{DATASET}/fixed_targets"
+    assert _EXPERIMENT_NAME.match(top.experiment)
+    assert _EXPERIMENT_NAME.match(fixed.experiment)
+
+
+@_revision_3(raises=pytest.fail.Exception)
+def test_a_weight_function_without_a_constructor_is_refused(tmp_path: Path) -> None:
+    # REVISION 3: a callable has no name the experiment could use, so a run
+    # given one without ``constructor`` is refused rather than filed under a
+    # guess. (Today it runs: pytest.raises fails with "DID NOT RAISE".)
+    dataset = _write(tmp_path, _flat("aaa", "10000"))
+    e = _engine()
+    config = e.BacktestConfig(costs=FREE, participation=1.0, initial_capital=Decimal("10000000"))
+
+    def weigh(history: PointInTimeHistory) -> Mapping[str, float]:
+        return {"aaa": 0.5}
+
+    with pytest.raises(ValueError, match="constructor"):
+        e.run_backtest(dataset, weigh, config, rebalances=[SESSIONS[0]], lookback=Lookback(2))
 
 
 def test_the_run_reproduces(tmp_path: Path) -> None:
@@ -904,3 +951,77 @@ def test_a_deferred_buy_is_capped_by_the_volume_of_f_plus_2(tmp_path: Path) -> N
         t for t in _fills(result, "buy") if t.instrument_id == "bbb" and t.session == SESSIONS[7]
     ]
     assert [(t.target_quantity, t.filled_quantity, t.reason) for t in at7] == [(1000, 100, "cap")]
+
+
+# --- REVISION 3: orders held in adjusted shares (HIGH-1), M2 for sells ----------
+
+
+def _split_at_6(i: int) -> Decimal:
+    # An invented 2-for-1 split at session 6: factor 0.5 before, 1 from it.
+    return Decimal("0.5") if i < 6 else Decimal("1")
+
+
+@_revision_3(raises=AssertionError)
+def test_a_deferred_buy_across_a_split_buys_the_restated_raw_quantity(tmp_path: Path) -> None:
+    # HIGH-1 case 1 (Tester's probe). aaa is sold at session 4 (f = 4); bbb,
+    # wanted at 1.0 at rebalance 3, is deferred to session 7. bbb splits 2-for-1
+    # at session 6 (adjusted flat 10,000: raw 20,000, then 10,000). At session
+    # 4 the order is 500 raw = 1,000 ADJUSTED; held in adjusted shares, it is
+    # 1,000 raw at session 7's factor 1, for all 10,000,000. A raw quantity
+    # carried unrestated buys 500 and leaves 5,000,000 idle.
+    bars = _flat("aaa", "10000") + [
+        SyntheticBar("bbb", s, Decimal("10000"), volume=BIG, price_factor=_split_at_6(i))
+        for i, s in enumerate(SESSIONS)
+    ]
+    dataset = _write(tmp_path, bars, ("aaa", "bbb"))
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 1.0}, SESSIONS[3]: {"bbb": 1.0}})
+
+    bbb = [
+        (t.session, t.filled_quantity, t.price)
+        for t in _fills(result, "buy")
+        if t.instrument_id == "bbb" and t.filled_quantity > 0
+    ]
+    assert bbb == [(SESSIONS[7], 1000, Decimal("10000"))]
+    assert result.cash == 0
+
+
+@_revision_3(raises=AssertionError)
+def test_a_deferred_exit_across_a_split_sells_the_whole_holding(tmp_path: Path) -> None:
+    # HIGH-1 case 2 (Tester's probe). aaa at 0.5 from rebalance 3 buys 200 raw
+    # at 20,000 at session 4 (= 400 adjusted). The exit ordered at rebalance 4
+    # waits for T+2 until session 7; aaa splits 2-for-1 at session 6. A full
+    # exit sells held_adjusted x factor_fill = 400 raw at 10,000: nothing is
+    # left and the cash is back to 10,000,000. Today 200 are sold and 200 stay.
+    bars = [
+        SyntheticBar("aaa", s, Decimal("10000"), volume=BIG, price_factor=_split_at_6(i))
+        for i, s in enumerate(SESSIONS)
+    ] + _flat("bbb", "10000")
+    dataset = _write(tmp_path, bars, ("aaa", "bbb"))
+
+    result = _run(dataset, {SESSIONS[3]: {"aaa": 0.5}, SESSIONS[4]: {}})
+
+    sold = [
+        (t.session, t.filled_quantity, t.price) for t in _fills(result, "sell") if t.filled_quantity
+    ]
+    assert sold == [(SESSIONS[7], 400, Decimal("10000"))]
+    assert result.cash == Decimal("10000000")
+
+
+def test_a_deferred_sell_is_capped_by_the_volume_of_f_plus_2(tmp_path: Path) -> None:
+    # M2 for sells (REVISION 3; the engine at b80bc7d already does it, so this
+    # is a guard, not an xfail). aaa at 0.5 from rebalance 3 buys 500 at the
+    # open of session 4 (f = 4); the exit ordered at rebalance 4 waits for T+2
+    # until session 7. aaa trades 1,000 at session 6 (f+2) and BIG elsewhere:
+    # participation 0.1 caps the deferred sale at 100. The signal session 4 or
+    # the fill bar 7 would let all 500 go.
+    bars = [
+        SyntheticBar("aaa", s, Decimal("10000"), volume=1_000 if i == 6 else BIG)
+        for i, s in enumerate(SESSIONS)
+    ]
+    dataset = _write(tmp_path, bars)
+
+    result = _run(dataset, {SESSIONS[3]: {"aaa": 0.5}, SESSIONS[4]: {}}, participation=0.1)
+
+    at7 = [t for t in _fills(result, "sell") if t.session == SESSIONS[7]]
+    assert [(t.target_quantity, t.filled_quantity, t.reason) for t in at7] == [(500, 100, "cap")]

@@ -162,20 +162,39 @@ and the Moderator's choice of units. Each has a test in `quant/tests/test_backte
   open of the fill bar)` in raw shares, then lots, the cap and cash. The ledger, cash and marks
   are adjusted (rule 7). The trade log records exchange terms: the quantities are raw shares and
   `price` is the raw price. `adjusted_quantity` and `adjusted_price` are kept for audit.
+  - REVISION 3: an order is **held in adjusted shares**, the ledger's unit.
+  - At each fill bar it is converted to raw with that bar's `price_factor`, then capped, then
+    lotted.
+  - A full exit sells `held_adjusted × price_factor` of the fill bar.
+  - So an order deferred across an ex-date fills the restated quantity. Without this, a raw
+    quantity carried across a 2-for-1 split would buy half of what it should, or leave half the
+    holding unsold (Tester, HIGH-1).
 - **Sizing equity (rules 1 and 9).** The "capital" an order is sized on is the equity valued at
   the fill bar's open, the price the market-on-open order fills at. It is not the equity at the
-  close of t. Using the same open for the quantity and the valuation keeps them consistent. This
-  is not look-ahead, because the order fills at that price. A rebalance to unchanged weights
-  therefore trades nothing.
+  close of t. Using the same open for the quantity and the valuation keeps them consistent. A
+  rebalance to unchanged weights therefore trades nothing.
+  - `simplification:` a real ATO order on HOSE states its quantity before the open is known. The
+    backtest instead sizes it with the open.
+  - This adds no new look-ahead: the original contract already divides the weight by the open
+    (`floor(weight × capital / open)`), so valuing the equity at that same open uses no
+    information the sizing did not already use. Lead decision, 2026-12-08.
 - **Ex-date reference (rule 4).** The reference for session t is the adjusted close of t−1 divided
   by the `price_factor` of t, rounded to the nearest tick. This is "the previous raw close restated
   for the entitlement".
 - **Venue (rule 3).** v1 refuses a dataset in which any name's venue is not HOSE. A name that leaves
   HOSE mid-window cannot be detected from the manifest. That is a Known limit.
 - **A deferred buy against a newer rebalance (rules 2 and 6).** A buy deferred under rule 2 is
-  cancelled when a newer rebalance's orders are placed before it fills. The newer targets supersede it, as an
-  unfilled remainder is dropped under rule 6.
-- **The cap on a deferred fill (rules 2 and 6).** A buy deferred to the open of f+3 is capped by
-  the volume of session f+2, the last session known at that open.
-- **Experiment name (rule 10).** `backtest:{dataset_id}:{constructor}`. Costs, the cap and the
-  capital go in `params`, so a changed cost is a new trial of the same experiment.
+  cancelled when a newer rebalance's orders are placed before it fills. The newer targets
+  supersede it, as an unfilled remainder is dropped under rule 6.
+- **The cap on a deferred fill (rules 2 and 6).** An order deferred to the open of f+3, a buy
+  or a sell, is capped by the volume of session f+2, the last session known at that open
+  (REVISION 3 extends this to sells).
+- **Experiment name (rule 10, REVISION 3).** The name is `backtest/{dataset_id}/{constructor}`,
+  with the constructor in lower snake_case (`TopQuantile` → `top_quantile`).
+  - It must match the Domain's experiment regex `^[a-z0-9][a-z0-9_\-./]*\z` (`Experiment.cs`,
+    the worker's `_EXPERIMENT`).
+  - Fixed weight targets are named `fixed_targets`.
+  - A weight function given without a `constructor` is refused (`ValueError`), because the
+    experiment would otherwise be filed under a guess.
+  - Costs, the cap and the capital go in `params`, so a changed cost is a new trial of the same
+    experiment.
