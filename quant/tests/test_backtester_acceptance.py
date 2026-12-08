@@ -338,22 +338,28 @@ def test_holding_through_an_invented_bonus_changes_equity_only_by_the_market(
 # --- Universe exit (rule 8) ----------------------------------------------------
 
 
-# A point-in-time dataset holds no bar for a name after it leaves (the reader
-# refuses one outside its spells), so these follow option (a) proposed to Lead
-# on 2026-12-08: a leaver is sold at the OPEN of its LAST member session, when
-# its exit is already known (spells and announcements, ADR-024/025). Pending
-# Lead's decision on ADR-039 rule 8.
+# ADR-039 rule 8 (PR #42): a point-in-time dataset holds no bar after a name's
+# last member session, so the exit trades inside the spell. An announced leaver
+# is sold at the OPEN of its last member session; it closes at that session's
+# CLOSE, net and flagged "close_fill", when the removal was not announced in
+# time, the open is locked, or the cap leaves a remainder.
 
 
-def _leaver(tmp_path: Path, last_open: str | None = None) -> CanonicalDataset:
+def _leaver(
+    tmp_path: Path,
+    last_open: str | None = None,
+    announced: date | None = SESSIONS[5],
+    signal_volume: int = BIG,
+) -> CanonicalDataset:
     # aaa is a member for sessions 0..7 (spell ends at 8, so 7 is its last
     # member session) and has bars only there; bbb stays, so the dataset spans.
+    # Session 6 is the exit sale's signal session (rule 6 reads its volume).
     bars = [
         SyntheticBar(
             "aaa",
             s,
             Decimal("20000"),
-            volume=BIG,
+            volume=signal_volume if i == 6 else BIG,
             open=Decimal(last_open) if (last_open and i == 7) else None,
         )
         for i, s in enumerate(SESSIONS[:8])
@@ -363,31 +369,33 @@ def _leaver(tmp_path: Path, last_open: str | None = None) -> CanonicalDataset:
         SyntheticDataset(
             dataset_id=DATASET,
             bars=bars,
-            spells={"aaa": [(SESSIONS[0], SESSIONS[8])], "bbb": [(SESSIONS[0], None)]},
+            spells={
+                "aaa": [(SESSIONS[0], SESSIONS[8], announced)],
+                "bbb": [(SESSIONS[0], None)],
+            },
         ),
     )
     return LocalDatasetProvider(tmp_path).open(DATASET)
 
 
-def test_a_name_leaving_the_universe_is_sold_at_the_open_of_its_last_member_session(
+def test_an_announced_leaver_is_sold_at_the_open_of_its_last_member_session(
     tmp_path: Path,
 ) -> None:
-    # Held from session 1, past T+2 by session 4. Its last member session is 7:
-    # it is sold at the open of session 7, not held past its exit.
+    # Held from session 1 (200 shares), removal announced at session 5. Its last
+    # member session is 7: all 200 are sold at session 7's open, not held past.
     result = _run(_leaver(tmp_path), {SESSIONS[0]: {"aaa": 0.5}})
 
     sold = [t for t in _fills(result, "sell") if t.filled_quantity > 0]
-    assert sold
-    assert sold[0].session == SESSIONS[7]
+    assert [(t.session, t.filled_quantity) for t in sold] == [(SESSIONS[7], 200)]
     assert "close_fill" not in sold[0].flags
 
 
-def test_an_exit_blocked_at_the_floor_on_its_last_session_closes_at_that_close(
+def test_an_exit_locked_at_its_last_open_closes_at_the_last_member_close(
     tmp_path: Path,
 ) -> None:
-    # Session 7 opens at the floor (20,000 x 0.93 = 18,600): the sale cannot fill
-    # at the open, and no later bar exists, so ADR-039 rule 8's exception closes
-    # it at session 7's close, net of sell costs, flagged "close_fill".
+    # Session 7 opens at the floor (20,000 x 0.93 = 18,600): the open sale is
+    # blocked (rule 4), so the position closes at session 7's close, 20,000,
+    # net of sell costs, flagged "close_fill".
     result = _run(_leaver(tmp_path, last_open="18600"), {SESSIONS[0]: {"aaa": 0.5}})
 
     sells = _fills(result, "sell")
@@ -395,8 +403,45 @@ def test_an_exit_blocked_at_the_floor_on_its_last_session_closes_at_that_close(
     closed = [t for t in sells if "close_fill" in t.flags]
     assert blocked
     assert blocked[0].reason == "lock"
-    assert closed
-    assert closed[0].price == Decimal("20000")
+    assert [(t.session, t.filled_quantity, t.price) for t in closed] == [
+        (SESSIONS[7], 200, Decimal("20000"))
+    ]
+
+
+def test_an_exit_not_announced_in_time_closes_at_the_last_member_close(
+    tmp_path: Path,
+) -> None:
+    # The removal is announced only at session 8, after the last member session:
+    # selling at session 7's open (20,500) would use what was not yet known, so
+    # all 200 close at session 7's close, 20,000, flagged "close_fill".
+    dataset = _leaver(tmp_path, last_open="20500", announced=SESSIONS[8])
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}})
+
+    sold = [t for t in _fills(result, "sell") if t.filled_quantity > 0]
+    assert [(t.session, t.filled_quantity, t.price) for t in sold] == [
+        (SESSIONS[7], 200, Decimal("20000"))
+    ]
+    assert "close_fill" in sold[0].flags
+
+
+def test_an_exit_the_cap_leaves_short_closes_its_remainder_at_the_last_member_close(
+    tmp_path: Path,
+) -> None:
+    # Session 6's volume is 1,000; participation 0.1 caps the open sale at 100
+    # of the 200 held (sessions 0..5 keep the big volume, so the buy fills 200).
+    # The other 100 close at session 7's close, 20,000, flagged "close_fill".
+    dataset = _leaver(tmp_path, last_open="20500", signal_volume=1_000)
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}}, participation=0.1)
+
+    sold = [t for t in _fills(result, "sell") if t.filled_quantity > 0]
+    at_open = [t for t in sold if "close_fill" not in t.flags]
+    at_close = [t for t in sold if "close_fill" in t.flags]
+    assert [(t.session, t.filled_quantity, t.price) for t in at_open] == [
+        (SESSIONS[7], 100, Decimal("20500"))
+    ]
+    assert [(t.session, t.filled_quantity, t.price) for t in at_close] == [
+        (SESSIONS[7], 100, Decimal("20000"))
+    ]
 
 
 # --- Initial capital (rule 9) --------------------------------------------------

@@ -67,7 +67,11 @@ class SyntheticDataset:
     dataset_id: str = "0123456789abcdef"
     version: int = 1
     bars: list[SyntheticBar] = field(default_factory=list)
-    spells: Mapping[str, Sequence[tuple[date, date | None]]] | None = None
+    # (start, until) or (start, until, removal_announced_on).
+    spells: (
+        Mapping[str, Sequence[tuple[date, date | None] | tuple[date, date | None, date | None]]]
+        | None
+    ) = None
     instruments: Sequence[str] = ()
     adjusted: bool = True
     # The exporter's timestamps carry no zone; a reader must cope if one does.
@@ -167,9 +171,11 @@ def write_dataset(root: Path, spec: SyntheticDataset) -> Path:
                         "from": start.isoformat(),
                         "until": None if until is None else until.isoformat(),
                         "announced_on": None,
-                        "removal_announced_on": None,
+                        "removal_announced_on": removal[0].isoformat()
+                        if removal and removal[0]
+                        else None,
                     }
-                    for start, until in spec.spells.get(instrument, ())
+                    for start, until, *removal in spec.spells.get(instrument, ())
                 ],
                 "history_from": _history_from(spec, instrument, first_rows[instrument]),
             }
