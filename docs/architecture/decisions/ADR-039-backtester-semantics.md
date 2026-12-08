@@ -1,6 +1,6 @@
 # ADR-039: Backtester semantics under Vietnamese market rules
 
-**Status:** Proposed (Lead, 2026-12-08; awaiting QA + QC review) · **Date:** 2026-12-08 · **Phase:** Sprint 12 (Phase 8)
+**Status:** Accepted (Lead, 2026-12-08, after QA + QC review: 3 blockers and 7 minor points, all applied) · **Date:** 2026-12-08 · **Phase:** Sprint 12 (Phase 8)
 
 ## Context
 
