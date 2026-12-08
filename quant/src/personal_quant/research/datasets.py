@@ -107,6 +107,7 @@ _COLUMNS = [
     "close",
     "volume",
     "turnover",
+    "price_factor",
 ]
 
 
@@ -643,7 +644,8 @@ def read_bars_table(payload: bytes) -> Any:  # noqa: ANN401 - pyarrow ships no t
     Returns:
         A ``pyarrow.Table`` of ``instrument_id``, ``session`` (``date32``),
         ``open``, ``high``, ``low`` and ``close`` as the exporter's strings,
-        ``volume``, and ``turnover`` as the exporter's string or null.
+        ``volume``, ``turnover`` as the exporter's string or null, and
+        ``price_factor`` as the exporter's string.
     """
     table = pq.read_table(pa.BufferReader(payload), columns=_COLUMNS)
     opened = table.column("opened_at_utc")
@@ -683,7 +685,17 @@ def read_fundamentals_table(payload: bytes) -> Any:  # noqa: ANN401 - pyarrow sh
 
 def _read_bars(payload: bytes) -> list[Bar]:
     columns = read_bars_table(payload).to_pydict()
-    names = ["instrument_id", "session", "open", "high", "low", "close", "volume", "turnover"]
+    names = [
+        "instrument_id",
+        "session",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "turnover",
+        "price_factor",
+    ]
 
     return [
         Bar(
@@ -695,8 +707,9 @@ def _read_bars(payload: bytes) -> list[Bar]:
             close=Decimal(close),
             volume=int(volume),
             turnover=None if turnover is None else Decimal(turnover),
+            price_factor=Decimal(factor),
         )
-        for instrument, session, open_, high, low, close, volume, turnover in zip(
+        for instrument, session, open_, high, low, close, volume, turnover, factor in zip(
             *(columns[name] for name in names), strict=True
         )
     ]

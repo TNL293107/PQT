@@ -53,6 +53,8 @@ __all__ = [
     "Strategy",
 ]
 
+_UNADJUSTED = Decimal(1)
+
 
 @dataclass(frozen=True, slots=True)
 class Bar:
@@ -62,7 +64,9 @@ class Bar:
     stores them as. Nothing between the exchange and a factor goes through a
     binary float; a factor may convert at its own boundary. ``turnover`` is
     the cash value traded (VND) as recorded, never adjusted, and ``None``
-    where the source did not report it.
+    where the source did not report it. ``price_factor`` turns the adjusted
+    prices back into traded ones (raw = adjusted / ``price_factor``); it is 1
+    where nothing was adjusted (ADR-039 rule 4).
     """
 
     instrument_id: str
@@ -73,6 +77,7 @@ class Bar:
     close: Decimal
     volume: int
     turnover: Decimal | None = None
+    price_factor: Decimal = _UNADJUSTED
 
 
 @dataclass(frozen=True, slots=True)

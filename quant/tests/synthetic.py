@@ -28,20 +28,40 @@ _SATURDAY = 5
 
 @dataclass(frozen=True)
 class SyntheticBar:
-    """A bar to write; the other OHLC prices are set to the close."""
+    """A bar to write. Prices are ADJUSTED; raw = adjusted / ``price_factor``.
+
+    The open defaults to the close; the high and the low default to the
+    largest and smallest of the open and the close, so a bar is always
+    consistent (high >= max(open, close), low <= min(open, close)). A bar with
+    the open at the close and no high or low is written as before.
+    """
 
     instrument_id: str
     session: date
     close: Decimal
     volume: int = 1_000
     turnover: Decimal | None = None
-    # Each defaults to the close (open, high, low) or 1 (the factors), so every
-    # bar written before these fields existed is written unchanged.
     open: Decimal | None = None
     high: Decimal | None = None
     low: Decimal | None = None
+    # Each factor defaults to 1; an explicit value, even 0, is written as given.
     price_factor: Decimal | None = None
     share_factor: Decimal | None = None
+
+    @property
+    def opening(self) -> Decimal:
+        """The open as written: the given open, else the close."""
+        return self.close if self.open is None else self.open
+
+    @property
+    def highest(self) -> Decimal:
+        """The high as written: the given high, else max(open, close)."""
+        return max(self.opening, self.close) if self.high is None else self.high
+
+    @property
+    def lowest(self) -> Decimal:
+        """The low as written: the given low, else min(open, close)."""
+        return min(self.opening, self.close) if self.low is None else self.low
 
 
 @dataclass(frozen=True)
@@ -73,6 +93,8 @@ class SyntheticDataset:
         | None
     ) = None
     instruments: Sequence[str] = ()
+    # Each instrument's manifest venue; one not named here is on HOSE.
+    exchanges: Mapping[str, str] = field(default_factory=dict)
     adjusted: bool = True
     # The exporter's timestamps carry no zone; a reader must cope if one does.
     opened_at_zone: str | None = None
@@ -120,9 +142,9 @@ def write_dataset(root: Path, spec: SyntheticDataset) -> Path:
                 [datetime(bar.session.year, bar.session.month, bar.session.day) for bar in ordered],
                 type=pa.timestamp("ns", tz=spec.opened_at_zone),
             ),
-            "open": [str(bar.open if bar.open is not None else bar.close) for bar in ordered],
-            "high": [str(bar.high if bar.high is not None else bar.close) for bar in ordered],
-            "low": [str(bar.low if bar.low is not None else bar.close) for bar in ordered],
+            "open": [str(bar.opening) for bar in ordered],
+            "high": [str(bar.highest) for bar in ordered],
+            "low": [str(bar.lowest) for bar in ordered],
             "close": [str(bar.close) for bar in ordered],
             "volume": pa.array([bar.volume for bar in ordered], type=pa.int64()),
             "turnover": pa.array(
@@ -131,8 +153,8 @@ def write_dataset(root: Path, spec: SyntheticDataset) -> Path:
             ),
             "source": ["TEST"] * len(ordered),
             "revision": pa.array([0] * len(ordered), type=pa.int32()),
-            "price_factor": [str(bar.price_factor or 1) for bar in ordered],
-            "share_factor": [str(bar.share_factor or 1) for bar in ordered],
+            "price_factor": [_factor(bar.price_factor) for bar in ordered],
+            "share_factor": [_factor(bar.share_factor) for bar in ordered],
         }
     )
     pq.write_table(table, build / "bars.parquet")
@@ -163,7 +185,7 @@ def write_dataset(root: Path, spec: SyntheticDataset) -> Path:
             {
                 "instrument_id": instrument,
                 "ticker_at_as_of": instrument.upper()[:3],
-                "exchange": "HOSE",
+                "exchange": spec.exchanges.get(instrument, "HOSE"),
                 "spells": None
                 if spec.spells is None
                 else [
@@ -215,6 +237,11 @@ def write_dataset(root: Path, spec: SyntheticDataset) -> Path:
     (build / "manifest.json").write_text(json.dumps(raw, indent=2), encoding="utf-8")
 
     return build
+
+
+def _factor(value: Decimal | None) -> str:
+    # Only a missing factor defaults to 1; a falsy one (0) is written as given.
+    return "1" if value is None else str(value)
 
 
 def _history_from(spec: SyntheticDataset, instrument: str, first_row: date | None) -> str | None:
