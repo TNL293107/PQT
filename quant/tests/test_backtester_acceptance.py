@@ -38,6 +38,7 @@ differ, volume large enough that the cap never binds unless tested.
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
@@ -69,9 +70,8 @@ COSTS = CostModel(buy_fee=0.0015, sell_fee=0.0015, sell_tax=0.001, spread=0.002,
 
 
 def _engine() -> Any:  # noqa: ANN401 - the module is not built yet
-    from personal_quant.backtesting import engine
-
-    return engine
+    # By name, so mypy passes before Dev's engine lands; ImportError until then.
+    return importlib.import_module("personal_quant.backtesting.engine")
 
 
 def _flat(name: str, price: str, volume: int = BIG) -> list[SyntheticBar]:
