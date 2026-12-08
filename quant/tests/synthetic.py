@@ -35,6 +35,13 @@ class SyntheticBar:
     close: Decimal
     volume: int = 1_000
     turnover: Decimal | None = None
+    # Each defaults to the close (open, high, low) or 1 (the factors), so every
+    # bar written before these fields existed is written unchanged.
+    open: Decimal | None = None
+    high: Decimal | None = None
+    low: Decimal | None = None
+    price_factor: Decimal | None = None
+    share_factor: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -109,9 +116,9 @@ def write_dataset(root: Path, spec: SyntheticDataset) -> Path:
                 [datetime(bar.session.year, bar.session.month, bar.session.day) for bar in ordered],
                 type=pa.timestamp("ns", tz=spec.opened_at_zone),
             ),
-            "open": [str(bar.close) for bar in ordered],
-            "high": [str(bar.close) for bar in ordered],
-            "low": [str(bar.close) for bar in ordered],
+            "open": [str(bar.open if bar.open is not None else bar.close) for bar in ordered],
+            "high": [str(bar.high if bar.high is not None else bar.close) for bar in ordered],
+            "low": [str(bar.low if bar.low is not None else bar.close) for bar in ordered],
             "close": [str(bar.close) for bar in ordered],
             "volume": pa.array([bar.volume for bar in ordered], type=pa.int64()),
             "turnover": pa.array(
@@ -120,8 +127,8 @@ def write_dataset(root: Path, spec: SyntheticDataset) -> Path:
             ),
             "source": ["TEST"] * len(ordered),
             "revision": pa.array([0] * len(ordered), type=pa.int32()),
-            "price_factor": ["1"] * len(ordered),
-            "share_factor": ["1"] * len(ordered),
+            "price_factor": [str(bar.price_factor or 1) for bar in ordered],
+            "share_factor": [str(bar.share_factor or 1) for bar in ordered],
         }
     )
     pq.write_table(table, build / "bars.parquet")
