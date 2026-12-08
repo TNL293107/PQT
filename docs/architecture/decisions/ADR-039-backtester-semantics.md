@@ -83,9 +83,12 @@ trial.** The rules:
    - Holdings are valued on the adjusted series only. Its factors already carry splits,
      bonuses and cash dividends (ADR-014), so **no dividend is credited**. That avoids a double
      count.
-   - Quantities are in adjusted shares. `shortcut:` lot flooring on adjusted shares
-     approximates real lots across an ex-date. Upgrade to a raw-share ledger with
-     entitlements if a report needs exact lots.
+   - The ledger, cash and marks are in adjusted terms. An order is sized and lotted in **raw**
+     shares at its fill bar, the shares the exchange trades. Raw shares = adjusted shares ×
+     `price_factor`, and raw price = adjusted price / `price_factor`, so cash moves raw quantity
+     × raw price, which equals adjusted quantity × adjusted price. The rule 6 cap is counted in
+     adjusted shares and converted to raw at the fill bar before lots (Moderator, option (a),
+     2026-12-08).
 8. **Universe exits.**
    - A point-in-time dataset holds no bar after a name's last member session
      (`LocalDatasetProvider` refuses one). So the exit is traded inside the spell.
@@ -149,3 +152,25 @@ differ.
 - Value strategies over the current window read no vendor line (ADR-038, fetch dating). The
   first real backtest uses the price features, and the report says why.
 - Every Phase 8 result on this window is exploratory (ADR-033 §5).
+
+## Clarifications (2026-12-08)
+
+The Lead's rulings on gaps QA + QC found while reviewing the acceptance tests against this ADR,
+and the Moderator's choice of units. Each has a test in `quant/tests/test_backtester_acceptance.py`.
+
+- **Units (rule 7, Moderator option (a)).** A target quantity is `floor(weight × capital / raw
+  open of the fill bar)` in raw shares, then lots, the cap and cash. The ledger, cash and marks
+  are adjusted (rule 7). The trade log records exchange terms: the quantities are raw shares and
+  `price` is the raw price. `adjusted_quantity` and `adjusted_price` are kept for audit.
+- **Ex-date reference (rule 4).** The reference for session t is the adjusted close of t−1 divided
+  by the `price_factor` of t, rounded to the nearest tick. This is "the previous raw close restated
+  for the entitlement".
+- **Venue (rule 3).** v1 refuses a dataset in which any name's venue is not HOSE. A name that leaves
+  HOSE mid-window cannot be detected from the manifest. That is a Known limit.
+- **A deferred buy against a newer rebalance (rules 2 and 6).** A buy deferred under rule 2 is
+  cancelled when a newer rebalance's orders are placed before it fills. The newer targets supersede it, as an
+  unfilled remainder is dropped under rule 6.
+- **The cap on a deferred fill (rules 2 and 6).** A buy deferred to the open of f+3 is capped by
+  the volume of session f+2, the last session known at that open.
+- **Experiment name (rule 10).** `backtest:{dataset_id}:{constructor}`. Costs, the cap and the
+  capital go in `params`, so a changed cost is a new trial of the same experiment.
