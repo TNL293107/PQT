@@ -11,8 +11,13 @@ names only by agreement with QA + QC, so these stay the oracle:
 * ``BacktestConfig(costs: CostModel, participation: float, initial_capital:
   Decimal, lot: int = 100)``. ``participation`` is a fraction of the signal
   session's volume (ADR-039 rule 6); ``lot`` 1 turns lots off for the
-  reconciliation. A target quantity is ``floor(weight x capital-at-t / raw
-  open-of-the-fill-bar)`` before lots, the cap and cash.
+  reconciliation. A target quantity is ``floor(weight x capital-at-t /
+  ADJUSTED open-of-the-fill-bar)`` before lots, the cap and cash. Quantities,
+  cash and marks are in adjusted shares and adjusted prices (ADR-039 rule 7);
+  raw prices (adjusted / ``price_factor``) serve only the rule 4 band test
+  and its flags. ``run_backtest`` raises ``ValueError`` for a venue other
+  than HOSE (rule 3), and for a negative weight or weights summing above 1
+  (rule 9).
 * ``run_backtest(dataset, targets, config, *, settle_days=3) -> BacktestResult``.
   ``settle_days`` is how many sessions after a fill its shares and cash are
   usable (3: the open of f+3, ADR-039 rule 2); the reconciliation passes 0.
@@ -29,7 +34,9 @@ names only by agreement with QA + QC, so these stay the oracle:
   (``list[PeriodReturn]``, rebalance to rebalance), ``cash`` (final, VND),
   ``run`` (the ``RunRecord`` of rule 10, ``research.experiments``).
 * ``Trade``: ``session``, ``instrument_id``, ``side`` (``"buy"``/``"sell"``),
-  ``target_quantity``, ``filled_quantity``, ``price`` (the raw fill price),
+  ``target_quantity``, ``filled_quantity``, ``price`` (the ADJUSTED fill
+  price, or the open an unfilled order was judged at), ``raw_price``
+  (``price`` / ``price_factor``, for audit),
   ``reason`` (why filled differs from target: ``"lot"``, ``"cap"``, ``"lock"``,
   ``"t2_deferral"``, ``"cash"``, or ``None``; a deferred order is logged at
   each session it could not fill, with ``filled_quantity`` 0), ``flags`` (a set: ``"near_band"``
@@ -44,7 +51,7 @@ differ, volume large enough that the cap never binds unless tested.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -255,7 +262,8 @@ def test_the_lock_is_judged_on_raw_prices_not_adjusted_ones(tmp_path: Path) -> N
 
     first = _fills(result, "buy")[0]
     assert (first.filled_quantity, first.reason) == (0, "lock")
-    assert first.price == Decimal("21350")  # the trade log carries the RAW price
+    assert first.price == Decimal("21350") * factor  # price is adjusted (Lead, H1)
+    assert first.raw_price == Decimal("21350")  # raw_price is kept for audit
 
 
 # --- Costs (rule 5) -----------------------------------------------------------
@@ -648,3 +656,181 @@ def test_frictionless_returns_equal_an_open_to_open_twin(tmp_path: Path) -> None
     # and 11,200/10,800 - 1.
     twin = [10800 / 10000 - 1, 11200 / 10800 - 1]
     assert [p.value for p in result.period_returns[:2]] == pytest.approx(twin, abs=1e-12)
+
+
+# --- Lead decisions of 2026-12-08 (ADR-039 Clarifications) ---------------------
+
+
+def _factored(
+    factor_at: Callable[[int], Decimal], volume_at: Callable[[int], int] | None = None
+) -> list[SyntheticBar]:
+    # aaa flat at 10,000 ADJUSTED; price_factor and volume per session index.
+    return [
+        SyntheticBar(
+            "aaa",
+            s,
+            Decimal("10000"),
+            volume=BIG if volume_at is None else volume_at(i),
+            price_factor=factor_at(i),
+        )
+        for i, s in enumerate(SESSIONS)
+    ]
+
+
+def test_quantities_cash_and_marks_are_in_adjusted_shares(tmp_path: Path) -> None:
+    # H1. price_factor 0.5 throughout: adjusted 10,000, raw 20,000. Weight 0.5
+    # of 10,000,000 targets floor(5,000,000 / 10,000) = 500 adjusted shares (a
+    # raw basis would target 250 and fill 200). Cash 5,000,000; the equity at
+    # the fill session's close is 5,000,000 + 500 x 10,000 = 10,000,000.
+    dataset = _write(tmp_path, _factored(lambda _: Decimal("0.5")))
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}})
+
+    buy = _fills(result, "buy")[0]
+    assert (buy.session, buy.target_quantity, buy.filled_quantity) == (SESSIONS[1], 500, 500)
+    assert (buy.price, buy.raw_price) == (Decimal("10000"), Decimal("20000"))
+    assert result.cash == Decimal("5000000")
+    assert result.equity[SESSIONS[1]] == Decimal("10000000")
+
+
+def test_a_dataset_with_a_name_off_hose_is_refused(tmp_path: Path) -> None:
+    # Rule 3 (Lead B): v1 refuses a dataset whose venue is not HOSE, even for a
+    # name the strategy never targets; it never approximates another venue.
+    write_dataset(
+        tmp_path,
+        SyntheticDataset(
+            dataset_id=DATASET,
+            bars=_flat("aaa", "10000") + _flat("bbb", "10000"),
+            spells={n: [(SESSIONS[0], None)] for n in ("aaa", "bbb")},
+            exchanges={"bbb": "HNX"},
+        ),
+    )
+    dataset = LocalDatasetProvider(tmp_path).open(DATASET)
+
+    with pytest.raises(ValueError, match="HOSE"):
+        _run(dataset, {SESSIONS[0]: {"aaa": 1.0}})
+
+
+def test_the_ex_date_reference_is_the_restated_close_rounded_to_a_tick(tmp_path: Path) -> None:
+    # Rule 4 (Lead D): ref_t = adjusted close_{t-1} / price_factor_t, rounded to
+    # the nearest tick. Session 1 is an ex-date: session 0 closes at 20,020
+    # adjusted with factor 0.91 (raw 22,000); from session 1 the factor is 1.
+    #   ref = 20,020 / 1 = 20,020 -> nearest 50-tick: 20,000; ceiling 21,400.
+    #   Session 1 opens at 21,350, one tick under the ceiling: "at", no buy.
+    # Mutants: the unrestated raw close 22,000 gives a 23,540 ceiling, and the
+    # unrounded 20,020 a 21,421.4 one (71.4 under, more than a tick): both fill.
+    bars = [
+        SyntheticBar(
+            "aaa",
+            s,
+            Decimal("20020"),
+            volume=BIG,
+            open=Decimal("21350") if i == 1 else None,
+            price_factor=Decimal("0.91") if i == 0 else Decimal("1"),
+        )
+        for i, s in enumerate(SESSIONS)
+    ]
+    dataset = _write(tmp_path, bars)
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}})
+
+    first = _fills(result, "buy")[0]
+    assert (first.session, first.filled_quantity, first.reason) == (SESSIONS[1], 0, "lock")
+
+
+def test_the_buy_and_sell_legs_sum_to_the_round_trip(tmp_path: Path) -> None:
+    # Rule 5. Flat 20,000: weight 0.41 buys 200 (4,000,000) and sells them at
+    # 4,000,000. Buy leg 0.0015 + 0.001 + 0.0005 = 0.003 (12,000); sell leg
+    # 0.0015 + 0.001 + 0.001 + 0.0005 = 0.004 (16,000). Together 0.007, which is
+    # COSTS.round_trip: 28,000.
+    dataset = _write(tmp_path, _flat("aaa", "20000"))
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.41}, SESSIONS[3]: {}}, costs=COSTS)
+
+    assert pytest.approx(0.007) == COSTS.round_trip
+    assert result.cash == Decimal("10000000") - Decimal("28000")
+
+
+def test_the_cap_is_counted_in_adjusted_shares(tmp_path: Path) -> None:
+    # Rule 6. price_factor 0.5 (raw 20,000); session 0's volume is 1,000
+    # ADJUSTED shares, so participation 0.1 caps at 100 adjusted shares against
+    # a target of 500. Un-adjusting the volume (500 raw, cap 50, a zero lot) or
+    # capping a raw-priced value (200) must not pass.
+    dataset = _write(
+        tmp_path, _factored(lambda _: Decimal("0.5"), lambda i: 1_000 if i == 0 else BIG)
+    )
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}}, participation=0.1)
+
+    buy = _fills(result, "buy")[0]
+    assert (buy.target_quantity, buy.filled_quantity, buy.reason) == (500, 100, "cap")
+
+
+def test_a_holding_keeps_its_adjusted_quantity_across_an_ex_date(tmp_path: Path) -> None:
+    # Rule 7. An invented 2-for-1 bonus at session 6 (factor 0.5 before, 1 from
+    # it; flat 10,000 adjusted). 500 adjusted shares bought at session 1 stay
+    # 500 across the ex-date: the exit ordered at rebalance 6 sells all 500 at
+    # session 7, nothing is re-floored or traded at the ex-date, and the cash
+    # returns to 10,000,000.
+    dataset = _write(tmp_path, _factored(lambda i: Decimal("0.5") if i < 6 else Decimal("1")))
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}, SESSIONS[6]: {}})
+
+    filled = [(t.session, t.side, t.filled_quantity) for t in result.trades if t.filled_quantity]
+    assert filled == [(SESSIONS[1], "buy", 500), (SESSIONS[7], "sell", 500)]
+    assert result.cash == Decimal("10000000")
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [{"aaa": -0.1, "bbb": 0.5}, {"aaa": 0.6, "bbb": 0.5}],
+    ids=["negative", "above_one"],
+)
+def test_weights_negative_or_summing_above_1_are_refused(
+    tmp_path: Path, weights: Mapping[str, float]
+) -> None:
+    # Rule 9: weights are non-negative and sum to at most 1 (long-only, unlevered).
+    dataset = _write(tmp_path, _flat("aaa", "10000") + _flat("bbb", "10000"), ("aaa", "bbb"))
+
+    with pytest.raises(ValueError, match="weight"):
+        _run(dataset, {SESSIONS[0]: weights})
+
+
+def test_a_deferred_buy_is_superseded_by_a_newer_rebalance(tmp_path: Path) -> None:
+    # M1. aaa is held from session 1 and sold at session 4 (f = 4). Rebalance 3
+    # wants bbb 1.0: deferred to session 7 (f+3). Rebalance 5 wants bbb 0.5; its
+    # orders reach session 6 and cancel the pending 1.0 buy. The newer buy also
+    # needs the unsettled proceeds, so it waits for session 7 and fills
+    # 0.5 x 10,000,000 / 10,000 = 500: not 1,000, and not 1,500.
+    dataset = _write(tmp_path, _flat("aaa", "10000") + _flat("bbb", "10000"), ("aaa", "bbb"))
+    targets = {SESSIONS[0]: {"aaa": 1.0}, SESSIONS[3]: {"bbb": 1.0}, SESSIONS[5]: {"bbb": 0.5}}
+
+    result = _run(dataset, targets)
+
+    bbb = [
+        (t.session, t.filled_quantity)
+        for t in _fills(result, "buy")
+        if t.instrument_id == "bbb" and t.filled_quantity > 0
+    ]
+    assert bbb == [(SESSIONS[7], 500)]
+
+
+def test_a_deferred_buy_is_capped_by_the_volume_of_f_plus_2(tmp_path: Path) -> None:
+    # M2. As the T+2 cash case: aaa sold at session 4, the bbb buy deferred to
+    # session 7. bbb trades 1,000 at session 6 (f+2, the last session known at
+    # the open of 7) and BIG elsewhere: participation 0.1 caps the fill at 100.
+    # Reading the signal session 3 or the fill bar 7 would fill 1,000.
+    bars = _flat("aaa", "10000") + [
+        SyntheticBar("bbb", s, Decimal("10000"), volume=1_000 if i == 6 else BIG)
+        for i, s in enumerate(SESSIONS)
+    ]
+    dataset = _write(tmp_path, bars, ("aaa", "bbb"))
+
+    result = _run(
+        dataset, {SESSIONS[0]: {"aaa": 1.0}, SESSIONS[3]: {"bbb": 1.0}}, participation=0.1
+    )
+
+    at7 = [
+        t for t in _fills(result, "buy") if t.instrument_id == "bbb" and t.session == SESSIONS[7]
+    ]
+    assert [(t.target_quantity, t.filled_quantity, t.reason) for t in at7] == [(1000, 100, "cap")]

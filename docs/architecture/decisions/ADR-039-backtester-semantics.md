@@ -149,3 +149,28 @@ differ.
 - Value strategies over the current window read no vendor line (ADR-038, fetch dating). The
   first real backtest uses the price features, and the report says why.
 - Every Phase 8 result on this window is exploratory (ADR-033 §5).
+
+## Clarifications (2026-12-08)
+
+The Lead's rulings on gaps QA + QC found while reviewing the acceptance tests against this ADR.
+The units, the ex-date reference, the venue refusal and both deferral rulings each have a test in
+`quant/tests/test_backtester_acceptance.py`. The experiment name has none beyond the existing
+recording test.
+
+- **Units (rule 7).** Quantities, the ledger, cash and marks are in adjusted shares and adjusted
+  prices. A target quantity is `floor(weight × capital at t / adjusted open of the fill bar)`,
+  then lots, the cap and cash. Raw prices (adjusted / `price_factor`) serve only rule 4's lock
+  test and its flags. The trade log's `price` is the adjusted fill price; `raw_price` is kept for
+  audit.
+- **Ex-date reference (rule 4).** The reference for session t is the adjusted close of t−1 divided
+  by the `price_factor` of t, rounded to the nearest tick. This is "the previous raw close restated
+  for the entitlement".
+- **Venue (rule 3).** v1 refuses a dataset in which any name's venue is not HOSE. A name that leaves
+  HOSE mid-window cannot be detected from the manifest. That is a Known limit.
+- **A deferred buy against a newer rebalance (rules 2 and 6).** A buy deferred under rule 2 is
+  cancelled when a newer rebalance's orders fill before it. The newer targets supersede it, as an
+  unfilled remainder is dropped under rule 6.
+- **The cap on a deferred fill (rules 2 and 6).** A buy deferred to the open of f+3 is capped by
+  the volume of session f+2, the last session known at that open.
+- **Experiment name (rule 10).** `backtest:{dataset_id}:{constructor}`. Costs, the cap and the
+  capital go in `params`, so a changed cost is a new trial of the same experiment.
