@@ -87,12 +87,19 @@ trial.** The rules:
      approximates real lots across an ex-date. Upgrade to a raw-share ledger with
      entitlements if a report needs exact lots.
 8. **Universe exits.**
-   - A held name that leaves the universe is sold at the open of the session after its last
-     member session, under rules 4–6.
-   - If the dataset has no such bar, the position is closed at its last member close, net of
-     sell costs, and flagged in the trade log. This is the one exception to rule 1's open
-     fills: there is no later price to use.
-   - A sale blocked by rule 4 retries at each following open while bars exist.
+   - A point-in-time dataset holds no bar after a name's last member session
+     (`LocalDatasetProvider` refuses one). So the exit is traded inside the spell.
+   - A held name that leaves the universe is sold at the **open of its last member session**,
+     under rules 4–6. This holds when its removal was announced before that session
+     (`removal_announced_on`, ADR-025), so the sale uses nothing it could not know.
+   - The position is closed at its **last member close**, net of sell costs, and flagged in the
+     trade log, when:
+     - the removal was not announced in time;
+     - rule 4 blocks the open sale;
+     - rule 6 leaves a remainder.
+     This is the one exception to rule 1's open fills: no later bar exists.
+   - QA + QC found this while writing the fixtures (2026-12-08). It replaces "the open after the
+     last member session" and its retry, which a point-in-time dataset cannot supply.
 9. **Portfolio.**
    - Rebalance sessions are the dataset's.
    - Target weights come from a `PortfolioConstructor`; they are non-negative and sum to at
@@ -135,7 +142,7 @@ differ.
   QA + QC writes them, with invented numbers only, after this ADR is Accepted (ADR-041). The
   plan's real FPT 2016 case is not a fixture. Four tests are added to the plan's table:
   - the T+2 deferral to f+3;
-  - the retry while locked (rule 8);
+  - the exit when the last open is locked or the removal was not announced in time (rule 8);
   - the dependence on `initial_capital` (rule 9);
   - the partial-lock and near-band flags (rule 4).
 - Value strategies over the current window read no vendor line (ADR-038, fetch dating). The

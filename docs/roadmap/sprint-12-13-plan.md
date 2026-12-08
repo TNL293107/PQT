@@ -93,8 +93,7 @@ Each on a tiny synthetic dataset where the answer is computed by hand:
 | Cost | one round trip by hand: fees + 0.1% sell tax + spread + slippage | sell tax missing / charged on buys |
 | Participation | an order larger than x% of volume fills only x%; remainder per ADR | no cap |
 | Corporate action | hold through an invented bonus issue (invented numbers only, ADR-041): equity unchanged across the ex-date except for the market move | double-counted dividend |
-| Universe exit | the ADR's rule on a name that leaves mid-holding | survivorship (held forever) |
-| Exit while locked | a name leaving the universe whose open is at the floor is retried at each next open | sold at the locked price, or never retried |
+| Universe exit | an announced leaver is sold at the open of its last member session; if that open is at the floor, or the removal was not announced in time, it closes at the last member close, flagged | sold at the locked price, sold before the announcement, or held past the exit |
 | Initial capital | the same strategy at two capitals gives different fills where lots bind | lots ignored |
 | Near-band flags | an open inside the band that closes at the limit fills and is flagged; a fill within two ticks of a band edge is flagged | flag missing |
 | Look-ahead | a strategy reading t+1's bar to decide at t is refused by the harness | — |
