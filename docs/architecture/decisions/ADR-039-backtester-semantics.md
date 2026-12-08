@@ -91,7 +91,8 @@ trial.** The rules:
      (`LocalDatasetProvider` refuses one). So the exit is traded inside the spell.
    - A held name that leaves the universe is sold at the **open of its last member session**,
      under rules 4–6. This holds when its removal was announced before that session
-     (`removal_announced_on`, ADR-025), so the sale uses nothing it could not know.
+     (`removal_announced_on` strictly earlier than that session, ADR-025), so the sale uses
+     nothing it could not know. A notice dated on the last member session itself falls back.
    - The position is closed at its **last member close**, net of sell costs, and flagged in the
      trade log, when:
      - the removal was not announced in time;
