@@ -783,6 +783,34 @@ def test_lots_are_raw_and_the_ledger_is_adjusted(tmp_path: Path) -> None:
     assert result.equity[SESSIONS[1]] == Decimal("10000000")
 
 
+def test_a_lot_sized_target_survives_an_inexact_price_factor(tmp_path: Path) -> None:
+    # Tester HIGH-NEW. price_factor 0.504 throughout: adjusted 5,040, raw
+    # 5,040 / 0.504 = 10,000 exactly. Weight 0.1 of 10,000,000 targets
+    # 1,000,000 / 10,000 = 100 raw shares, exactly one lot: 100 fill.
+    # A round trip through adjusted shares loses it: 100 / 0.504 =
+    # 198.41269... adjusted, x 0.504 = 99.99999... raw, floored to 99 and lotted
+    # to 0. The raw target must not pass through an inexact conversion.
+    dataset = _write(
+        tmp_path,
+        [
+            SyntheticBar("aaa", s, Decimal("5040"), volume=BIG, price_factor=Decimal("0.504"))
+            for s in SESSIONS
+        ],
+    )
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 0.1}})
+
+    buy = _fills(result, "buy")[0]
+    assert (buy.session, buy.target_quantity, buy.filled_quantity, buy.reason) == (
+        SESSIONS[1],
+        100,
+        100,
+        None,
+    )
+    assert buy.price == Decimal("10000")
+    assert result.cash == Decimal("9000000")
+
+
 def test_the_trade_log_carries_adjusted_terms_for_audit(tmp_path: Path) -> None:
     # REVISION 2: beside the raw quantity and price, each trade carries the
     # same in adjusted terms. 200 raw at 20,000 with factor 0.5 is 400
