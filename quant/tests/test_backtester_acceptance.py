@@ -1,9 +1,9 @@
 """Sprint 12 acceptance for the backtester (ADR-039), written by QA + QC before the code.
 
-The engine has landed. A rule it does not implement yet carries its own
-``xfail(strict=True)`` with the reason, so the marker turns red the moment the
-rule is built and Dev removes it. Every number is invented (ADR-041); none is
-a real price.
+Every test here runs against the engine and must pass: none is marked xfail.
+A rule added later gets its test here first, marked ``xfail(strict=True)``
+with the reason until the rule lands. Every number is invented (ADR-041);
+none is a real price.
 
 The interface, in ``personal_quant.backtesting.engine``. Change the names only
 by agreement with QA + QC, so these stay the oracle:
@@ -23,9 +23,13 @@ by agreement with QA + QC, so these stay the oracle:
     moves raw qty x raw price = adjusted qty x adjusted price.
   ``run_backtest`` raises ``ValueError`` for a dataset with any name off HOSE
   (rule 3), and for a negative weight or weights summing above 1 (rule 9).
-* ``run_backtest(dataset, targets, config, *, settle_days=3) -> BacktestResult``.
+* ``run_backtest(dataset, targets, config, *, settle_days=3, rebalances=None,
+  lookback=None, constructor=None) -> BacktestResult``.
   ``settle_days`` is how many sessions after a fill its shares and cash are
   usable (3: the open of f+3, ADR-039 rule 2); the reconciliation passes 0.
+  ``constructor`` names the ``PortfolioConstructor`` in the run's parameters
+  and in its experiment, ``backtest:{dataset_id}:{constructor}`` (rule 10,
+  Lead decision C). Without one, the engine names it ``fixed_targets``.
   ``targets``
   maps each rebalance session t to target weights ``{instrument: weight}``
   (non-negative, summing to at most 1, rule 9). The weights are the
@@ -39,10 +43,13 @@ by agreement with QA + QC, so these stay the oracle:
   (``list[PeriodReturn]``, rebalance to rebalance), ``cash`` (final, VND),
   ``run`` (the ``RunRecord`` of rule 10, ``research.experiments``).
 * ``Trade``: ``session``, ``instrument_id``, ``side`` (``"buy"``/``"sell"``),
-  ``target_quantity`` and ``filled_quantity`` (RAW shares), ``price`` (the
-  RAW fill price, or the raw open an unfilled order was judged at),
-  ``adjusted_quantity`` and ``adjusted_price`` (the same in adjusted terms,
-  for audit),
+  ``target_quantity`` and ``filled_quantity`` (RAW shares at the fill bar),
+  ``price`` (the RAW price: the open, rule 8's last member close for a
+  ``"close_fill"``, or the open an unfilled order was judged at),
+  ``adjusted_quantity`` (``filled_quantity`` / ``price_factor``) and
+  ``adjusted_price`` (``price`` x ``price_factor``), the same fill on the
+  adjusted series the ledger keeps, for audit: their product equals
+  ``filled_quantity x price``,
   ``reason`` (why filled differs from target: ``"lot"``, ``"cap"``, ``"lock"``,
   ``"t2_deferral"``, ``"cash"``, or ``None``; a deferred order is logged at
   each session it could not fill, with ``filled_quantity`` 0), ``flags`` (a set: ``"near_band"``

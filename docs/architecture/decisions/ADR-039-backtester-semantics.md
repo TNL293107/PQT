@@ -164,9 +164,13 @@ and the Moderator's choice of units. Each has a test in `quant/tests/test_backte
   `price` is the raw price. `adjusted_quantity` and `adjusted_price` are kept for audit.
 - **Sizing equity (rules 1 and 9).** The "capital" an order is sized on is the equity valued at
   the fill bar's open, the price the market-on-open order fills at. It is not the equity at the
-  close of t. Using the same open for the quantity and the valuation keeps them consistent. This
-  is not look-ahead, because the order fills at that price. A rebalance to unchanged weights
-  therefore trades nothing.
+  close of t. Using the same open for the quantity and the valuation keeps them consistent. A
+  rebalance to unchanged weights therefore trades nothing.
+  - `simplification:` a real ATO order on HOSE states its quantity before the open is known. The
+    backtest instead sizes it with the open.
+  - This adds no new look-ahead: the original contract already divides the weight by the open
+    (`floor(weight × capital / open)`), so valuing the equity at that same open uses no
+    information the sizing did not already use. Lead decision, 2026-12-08.
 - **Ex-date reference (rule 4).** The reference for session t is the adjusted close of t−1 divided
   by the `price_factor` of t, rounded to the nearest tick. This is "the previous raw close restated
   for the entitlement".
