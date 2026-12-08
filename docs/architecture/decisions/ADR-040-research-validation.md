@@ -135,7 +135,7 @@ numbers only (ADR-041).
   - the share of seeds with DSR ≥ 0.95 is at most 5%;
   - mean OOS return and mean walk-forward return within 2 standard errors of 0;
   - perturbation: the edge collapses.
-- **Memorised library**, single seed: each series is demeaned to zero over the full window, so
+- **Memorised library**, single seed: each series is demeaned to zero over the in-sample window (the matrix PBO runs on), so
   the in-sample winner is the out-of-sample loser. PBO ≥ 0.9.
 - **Genuine edge:** one trial carries a persistent mean at a per-period signal-to-noise ratio
   of **2.0**, among noise trials. Over the K seeds:
