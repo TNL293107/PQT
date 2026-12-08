@@ -1,6 +1,6 @@
 # ADR-040: Research validation
 
-**Status:** Proposed (Lead, 2026-12-08; awaiting QA + QC review) · **Date:** 2026-12-08 · **Phase:** Sprint 13 (Phase 8)
+**Status:** Proposed (Lead, 2026-12-08; revised after QA + QC review: 5 blockers and 9 minor points) · **Date:** 2026-12-08 · **Phase:** Sprint 13 (Phase 8)
 
 ## Context
 
@@ -8,7 +8,7 @@ Phase 8's exit is a strategy report that states its own probability of being ove
 (`docs/roadmap/sprint-12-13-plan.md`). Sprint 12 gives a backtester (ADR-039). Each run is a U9
 trial that stores its per-period returns.
 
-U9 counts every configuration tried (`trial_index`, `trial_count`, `research/experiments.py`).
+U9 counts every configuration tried, failed ones included (ADR-036 §5, `TrialFailedError`).
 The Deflated Sharpe Ratio (DSR) and the Probability of Backtest Overfitting (PBO) need exactly
 that count.
 
@@ -17,82 +17,137 @@ time cuts it further. A number computed from 3 periods is noise presented as a r
 
 ## Decision
 
-**v1 is one validation job per method. Each reads recorded backtest trials only, never the
-live DB. Each is recorded as a U9 run in a validation experiment, so it does not inflate the
-backtest's trial count. Each outputs either its statistic with its effective sample, or
-"absent" with a reason when the sample is below the method's floor.** The methods:
+**v1 is one validation job per method.**
+- **Reads:** recorded backtest trials and their artifacts, from the research store only. Never
+  the market-data DB.
+- **Records:** each job is a U9 run in a separate validation experiment, so it does not inflate
+  the backtest's trial count.
+- **Outputs:** the statistic with its effective sample, or "absent" with a reason when the
+  sample is below the method's floor.
+- **Reproducible:** `reproduce_run` of a validation run gives an identical statistic.
+
+### Definitions shared by every method
+
+- **Period:** rebalance to rebalance. A trial's per-period returns are its ADR-039 artifact.
+- **Sharpe:** the per-period mean over the per-period sample standard deviation (ddof = 1).
+  - It is not annualised.
+  - A trial with zero variance (for example, cash only) has Sharpe 0.
+- **N:** the number of non-reproduction runs of the backtest experiment at validation time,
+  failed included. It is read from `research.runs` and never passed in.
+  - **N_s** is the number of succeeded runs. Only those have returns.
+- **Holdout:**
+  - It is the last `holdout` periods of the window, default **8**.
+  - It is fixed before the first backtest trial of the experiment, in a new
+    `research.experiments.holdout_periods` column (a backend migration).
+  - The Tester checks the experiment's `created_at_utc` against the earliest run's
+    `started_at_utc`.
+  - **Only the OOS job reads the holdout periods.** Every other method runs on the in-sample
+    window, so the holdout is looked at exactly once.
+- **Pre-registered parameters:** `holdout`, `regime_lookback` and the walk-forward windows are
+  stored with the experiment before its first trial, for the same reason.
+
+### The methods
 
 1. **Out-of-sample (OOS).**
-   - The holdout is the last `holdout` periods of the window. It is fixed **before** any backtest
-     run of the experiment, and recorded on the experiment. It cannot move after a look.
-   - The job reports the in-sample and OOS means and Sharpe ratios of the in-sample winner.
-   - Floor: at least 6 periods on each side.
-2. **Walk-forward, selection only.** The catalogue features have no fit, so "walk-forward"
-   means: at each fold, pick the configuration best over the past `train` periods, then record
-   its next `test` periods.
-   - Fold step is `test`.
-   - Output: the concatenated selected returns and the number of folds.
+   - The in-sample winner is the trial with the highest in-sample Sharpe among all succeeded
+     trials, perturbations included. Ties go to the lowest `trial_index`.
+   - Output: the winner's in-sample and OOS mean and Sharpe.
+   - Floor: at least 6 periods on each side. The default split of about 24 periods is 16 + 8.
+2. **Walk-forward, selection only.** The catalogue features have no fit.
+   - At each fold, pick the trial with the best Sharpe over the past `train` periods (a
+     **rolling** window). Record its next `test` periods.
+   - The step is `test`. Defaults are `train` = 8 and `test` = 2.
+   - On 16 in-sample periods that gives 4 folds: (16 − 8) / 2 = 4.
+   - Output: the mean and Sharpe of the concatenated selected returns, and the fold count.
    - Floor: at least 3 folds.
-3. **Perturbation.** Each perturbation is a new backtest trial, so it counts in `trial_count`.
-   - Parameter: ± one step of the lookback, and the quantile count.
+3. **Perturbation.** Each perturbation is a new backtest trial. It counts in N and is in the PBO
+   matrix.
+   - Parameter: the quantile count, ± 1.
+   - Lookback: a lookback step is a new feature version, so it is in scope only where the
+     catalogue defines one. None is defined in v1.
    - Universe: drop one name, for each name.
    - Cost: × 0.5 and × 2.
-   - Output: the distribution (min, median, max) of each metric, never a best case.
+   - Drop one sector is **not** in v1: no point-in-time sector exists (ADR-035 §3).
+   - Output: min, median and max of each metric.
+   - "The edge collapses" means the median Sharpe across perturbations is at most half the
+     winner's.
+   - Raw N then counts many near-duplicate trials, which is conservative for DSR. The report
+     says so.
 4. **Regime split.**
-   - Regimes are defined ex ante from data known at t: VN-Index close above or below its trailing
-     `regime_lookback`-session mean. They are never defined from the strategy's returns.
+   - The regime is defined ex ante from the dataset itself, because no index series is
+     exported: the equal-weight mean of the members' adjusted closes, above or below its
+     trailing `regime_lookback`-session mean (default **60**).
+   - A period's regime is the state at its starting rebalance session t, read point in time.
+   - It is never derived from the strategy's returns.
    - Output: per-regime mean, Sharpe and period count.
    - Floor: at least 6 periods per regime, else that regime is absent.
-5. **Deflated Sharpe Ratio** (Bailey & López de Prado, 2014).
-   - Inputs:
-     - the selected trial's per-period Sharpe;
-     - the skewness and kurtosis of its returns;
-     - the number of periods T;
-     - N = the experiment's `trial_count`, **read from `research.runs`, never passed in**, with
-       failed trials included and reproductions excluded;
-     - the variance of the per-period Sharpe across the experiment's trials.
-   - The benchmark Sharpe is the expected maximum of N draws with that variance. DSR is the
-     probability that the true Sharpe exceeds it.
-   - Floor: N ≥ 2 and T ≥ 12.
-   - Computed with `statistics.NormalDist` from the standard library; no new dependency.
-6. **PBO via CSCV** (Bailey, Borwein, López de Prado & Zhu, 2017).
-   - The input is the matrix of per-period returns of **every** backtest trial of the
-     experiment, T × N.
-   - The metric is Sharpe. S is even, with default 6. With about 24 periods, that gives C(6,3) = 20
-     combinations, and the report states the count.
-   - PBO is the fraction of combinations whose in-sample winner ranks below the out-of-sample
-     median.
-   - Floor: N ≥ 2 and T ≥ 2S.
-   - Backtest trials only. Phase 7's evaluation runs store summary metrics, not period returns,
-     so they are not in the matrix (plan, decided 2026-11-02).
+5. **Deflated Sharpe Ratio** (Bailey & López de Prado, 2014). The selected trial is the
+   in-sample winner, scored on the in-sample window.
+   - SR0 = √V · ((1 − γ) · Φ⁻¹(1 − 1/N) + γ · Φ⁻¹(1 − 1/(N·e))), where:
+     - γ is the Euler–Mascheroni constant (0.5772…);
+     - V is the sample variance (ddof = 1) of the N_s trials' Sharpe ratios.
+   - DSR = Φ( (SR − SR0) · √(T − 1) / √(1 − γ₃ · SR + ((γ₄ − 1) / 4) · SR²) ), where:
+     - SR is the winner's per-period Sharpe;
+     - T is the number of in-sample periods;
+     - γ₃ is the population skewness and γ₄ the population, **non-excess** kurtosis (3 for a
+       normal distribution).
+   - N is the raw count, not an "effective number of independent trials". That is conservative.
+   - If V = 0, then SR0 = 0 and DSR is the probabilistic Sharpe ratio.
+   - The decision threshold is **0.95**.
+   - Floor: N ≥ 2 and T ≥ 12, in-sample.
+   - Computed with `statistics.NormalDist`; no new dependency.
+6. **PBO via CSCV** (Bailey, Borwein, López de Prado & Zhu, 2017, §2).
+   - M is the in-sample return matrix, T rows × N_s columns.
+   - If T mod S ≠ 0, the earliest T mod S rows are dropped.
+   - M is cut into S row blocks; S is even, default **4**. On 16 periods that gives
+     C(4, 2) = 6 combinations, and the report states the count.
+   - For each combination c:
+     - J is S/2 blocks and J̄ is the complement.
+     - n* is the argmax of Sharpe on J. Ties go to the lowest `trial_index`.
+     - ω̄_c is the rank of n* by Sharpe on J̄, ascending from 1 to N_s with average ranks for
+       ties, divided by (N_s + 1).
+     - λ_c = ln(ω̄_c / (1 − ω̄_c)).
+   - PBO = #{c : λ_c ≤ 0} / C(S, S/2). An ω̄ of exactly 0.5 counts as overfit.
+   - Floor: N_s ≥ 2 and T ≥ 2S.
+   - Backtest trials only. Phase 7's evaluation runs store no period returns (plan, decided
+     2026-11-02).
 
-**Controls first.** Before any method runs on real trials, it must pass two synthetic
-controls, seeded and with invented numbers only (ADR-041):
-- **Overfit library:** N pure-noise strategies, and the in-sample best is picked.
-  - OOS mean ≈ 0.
-  - Walk-forward selected mean ≈ 0.
-  - DSR low.
-  - PBO ≥ 0.5.
-  - The edge collapses under perturbation.
-- **Genuine edge:** signal plus noise at a known signal-to-noise ratio. DSR is high, PBO low and
-  OOS ≈ IS. A method that flags this one is broken in the other direction.
-- **Hand values:** DSR on a small case from the published formula; CSCV on a 4 × 8 matrix with
-  S = 4, every combination enumerated by hand.
+### Controls first
+
+Before any method runs on real trials, it must pass synthetic controls. They are seeded and use
+invented numbers only (ADR-041). The defaults are N = 20 and T = 24.
+
+- **Pure noise.** Each method:
+  - PBO: |PBO − 0.5| ≤ 0.25.
+  - DSR: < 0.95.
+  - OOS mean: within 2 standard errors of 0.
+  - Walk-forward mean: within 2 standard errors of 0.
+  - Perturbation: the edge collapses.
+- **Memorised library.** Each series is demeaned to zero over the full window, so the in-sample
+  winner is the out-of-sample loser. PBO ≥ 0.9.
+- **Genuine edge.** One trial carries a persistent mean, at a per-period signal-to-noise ratio
+  of 1.0, among noise trials. Required: PBO ≤ 0.1, DSR ≥ 0.95, and OOS mean > 0.
+- **Hand values.**
+  - DSR on a small case, computed from the formula above.
+  - CSCV on a matrix of T = 8 rows by N = 4 trials with S = 4, all 6 combinations enumerated by
+    hand.
 
 ## Alternatives
 
-- **Pass `trial_count` as a parameter.** Easy to understate. Rejected: it is read from U9.
-- **PBO over Phase 7's evaluation runs.** They have no period returns. Re-running them with
-  artifacts is not needed for the exit. Rejected for v1.
-- **A statistics library (scipy).** It is used only for the normal CDF and its inverse, which
-  the standard library already has. Rejected.
-- **Regimes from realised volatility or drawdown of the strategy.** That is look-ahead
-  disguised as a regime. Rejected.
+- **Pass N as a parameter.** Easy to understate. Rejected: it is read from U9.
+- **Export VN-Index for regimes.** It needs a manifest schema and exporter change, and DB
+  coverage is unchecked. The member-mean proxy is point in time today. Revisit if a report
+  needs the index itself.
+- **PBO over Phase 7's evaluation runs.** They have no period returns. Rejected for v1.
+- **scipy.** It is used only for the normal CDF and its inverse, which the standard library
+  already has. Rejected.
+- **Regimes from the strategy's realised volatility or drawdown.** That is look-ahead disguised
+  as a regime. Rejected.
 
 ## Consequences
 
 - QA + QC writes the control and hand-value tests before code, as for ADR-039.
+- One backend migration: `research.experiments.holdout_periods` plus the pre-registered
+  parameters.
 - Every Phase 8 number on this window is exploratory (ADR-033 §5). The report states each
   method's effective sample and which methods were absent and why.
-- The holdout must be recorded before the first backtest trial of the real experiment. That is
-  a sprint 13 run-order rule, and the Tester checks it.
