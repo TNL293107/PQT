@@ -94,12 +94,6 @@ FREE = CostModel(buy_fee=0.0, sell_fee=0.0, sell_tax=0.0, spread=0.0, slippage=0
 COSTS = CostModel(buy_fee=0.0015, sell_fee=0.0015, sell_tax=0.001, spread=0.002, slippage=0.0005)
 
 
-def _revision_3(raises: type[BaseException]) -> pytest.MarkDecorator:
-    # A REVISION 3 rule Dev has not built yet. Strict, and tied to the failure
-    # expected today, so any other error is red and a pass turns it red too.
-    return pytest.mark.xfail(strict=True, raises=raises, reason="REVISION 3, Dev")
-
-
 def _engine() -> Any:  # noqa: ANN401 - the module is not built yet
     # By name, so mypy passes before Dev's engine lands; ImportError until then.
     return importlib.import_module("personal_quant.backtesting.engine")
@@ -661,7 +655,6 @@ def test_the_run_is_recorded_as_a_backtest_trial_of_its_dataset(tmp_path: Path) 
 _EXPERIMENT_NAME = re.compile(r"^[a-z0-9][a-z0-9_\-./]*\Z")
 
 
-@_revision_3(raises=AssertionError)
 def test_the_experiment_is_named_by_dataset_and_constructor(tmp_path: Path) -> None:
     # (C), REVISION 3: backtest/{dataset_id}/{constructor}, the constructor in
     # lower snake_case; fixed dict targets are "fixed_targets". Every name must
@@ -680,7 +673,6 @@ def test_the_experiment_is_named_by_dataset_and_constructor(tmp_path: Path) -> N
     assert _EXPERIMENT_NAME.match(fixed.experiment)
 
 
-@_revision_3(raises=pytest.fail.Exception)
 def test_a_weight_function_without_a_constructor_is_refused(tmp_path: Path) -> None:
     # REVISION 3: a callable has no name the experiment could use, so a run
     # given one without ``constructor`` is refused rather than filed under a
@@ -961,7 +953,6 @@ def _split_at_6(i: int) -> Decimal:
     return Decimal("0.5") if i < 6 else Decimal("1")
 
 
-@_revision_3(raises=AssertionError)
 def test_a_deferred_buy_across_a_split_buys_the_restated_raw_quantity(tmp_path: Path) -> None:
     # HIGH-1 case 1 (Tester's probe). aaa is sold at session 4 (f = 4); bbb,
     # wanted at 1.0 at rebalance 3, is deferred to session 7. bbb splits 2-for-1
@@ -986,7 +977,6 @@ def test_a_deferred_buy_across_a_split_buys_the_restated_raw_quantity(tmp_path: 
     assert result.cash == 0
 
 
-@_revision_3(raises=AssertionError)
 def test_a_deferred_exit_across_a_split_sells_the_whole_holding(tmp_path: Path) -> None:
     # HIGH-1 case 2 (Tester's probe). aaa at 0.5 from rebalance 3 buys 200 raw
     # at 20,000 at session 4 (= 400 adjusted). The exit ordered at rebalance 4
