@@ -43,9 +43,9 @@ report must say that no strategy claim is supported on this window.
    touches the ceiling may have traded below it earlier); the ADR says so.
 2. **T+2 settlement. Decided (Lead, 2026-11-02): T+2.** The binding plan is
    `sprint-plan.md:149`; "T+2.5" appears only where the roadmap lists what
-   other tools get wrong (line 979, OpenBB). On daily bars a share bought at t
-   is sellable at the t+2 close, and sale cash is usable at t+2. The
-   intraday afternoon-session nuance is not modelled, and the ADR records that.
+   other tools get wrong (line 979, OpenBB). Superseded by ADR-039 §2 (2026-12-08): shares
+   arrive around noon on T+2 and sale cash on T+2 at an unverified time, so a
+   fill at an open uses both from the open of f+3.
 3. **Lots.** 100 shares on HOSE and HNX; UPCOM differs (and odd lots exist).
    Quantity is floored to a lot; the remainder stays cash. State the rounding.
 4. **Price bands.** Fill only inside the venue's band of t+1, from
@@ -85,14 +85,18 @@ Each on a tiny synthetic dataset where the answer is computed by hand:
 | Rule | Test | Mutant it must kill |
 | --- | --- | --- |
 | Lot | order for 250 shares fills 200; remainder stays cash | no rounding / round half up |
-| T+2 cash | sale proceeds unusable for a buy at t+1, usable at t+2 | cash available same day |
-| T+2 shares | shares bought at t cannot be sold before the settled session | sell next day |
+| T+2 cash | sale proceeds from fill f unusable for a buy before the open of f+3, usable then | cash available same day, or at f+2 |
+| T+2 shares | shares bought at fill f cannot be sold before the open of f+3 | sell at f+1 or f+2 |
+| T+2 deferral | a buy needing unsettled proceeds is deferred to the open of f+3 and re-checked against that bar | buy filled at f with unsettled cash |
 | Band | a buy priced above t+1's ceiling does not fill | band ignored |
 | Locked limit | high = low = ceiling: no buy fill; same at floor: no sell fill | fill at the locked price |
 | Cost | one round trip by hand: fees + 0.1% sell tax + spread + slippage | sell tax missing / charged on buys |
 | Participation | an order larger than x% of volume fills only x%; remainder per ADR | no cap |
-| Corporate action | hold through a 20:3 bonus (the FPT 2016 case the repo already reproduces): equity unchanged across the ex-date except for the market move | double-counted dividend |
+| Corporate action | hold through an invented bonus issue (invented numbers only, ADR-041): equity unchanged across the ex-date except for the market move | double-counted dividend |
 | Universe exit | the ADR's rule on a name that leaves mid-holding | survivorship (held forever) |
+| Exit while locked | a name leaving the universe whose open is at the floor is retried at each next open | sold at the locked price, or never retried |
+| Initial capital | the same strategy at two capitals gives different fills where lots bind | lots ignored |
+| Near-band flags | an open inside the band that closes at the limit fills and is flagged; a fill within two ticks of a band edge is flagged | flag missing |
 | Look-ahead | a strategy reading t+1's bar to decide at t is refused by the harness | — |
 | Recording | a changed cost or cap is a new trial; reproduce gives identical equity | — |
 
@@ -208,7 +212,7 @@ Phase 8's exit.
 
 ## Decisions (Lead, 2026-11-02) and what is still open
 
-1. **T+2**, sellable at the t+2 close, cash usable at t+2 (ADR-039 §2).
+1. **T+2**: shares and sale cash usable from the open of f+3 (ADR-039 §2, revised 2026-12-08).
 2. **Next open** for fills (ADR-039 §1); the reconciliation uses an
    open-to-open twin.
 3. **PBO over backtest trials only**; per-period returns as a run artifact from
