@@ -78,21 +78,6 @@ BIG = 10_000_000  # volume: the cap never binds unless a test lowers it
 # stay the contract rather than the engine's own annotations.
 Result = Any
 
-# Rules the engine does not implement yet (Lead, 2026-12-08). Strict: each turns
-# red the moment its rule lands, and Dev removes the marker then.
-PENDING_ADJUSTED_FIELDS = pytest.mark.xfail(
-    strict=True, reason="Trade.adjusted_quantity/adjusted_price not built yet (REVISION 2)"
-)
-PENDING_VENUE = pytest.mark.xfail(
-    strict=True, reason="rule 3 (B): engine refuses only TARGETED off-HOSE names, not the dataset"
-)
-PENDING_M2 = pytest.mark.xfail(
-    strict=True, reason="M2: deferred fill still capped by t's volume, not f+2's"
-)
-PENDING_EXPERIMENT_NAME = pytest.mark.xfail(
-    strict=True, reason="(C): engine names the experiment 'backtest', not backtest:{id}:{ctor}"
-)
-
 FREE = CostModel(buy_fee=0.0, sell_fee=0.0, sell_tax=0.0, spread=0.0, slippage=0.0)
 COSTS = CostModel(buy_fee=0.0015, sell_fee=0.0015, sell_tax=0.001, spread=0.002, slippage=0.0005)
 
@@ -625,7 +610,6 @@ def test_the_run_is_recorded_as_a_backtest_trial_of_its_dataset(tmp_path: Path) 
     assert parameters_hash(free.parameters) != parameters_hash(costed.parameters)
 
 
-@PENDING_EXPERIMENT_NAME
 def test_the_experiment_is_named_by_dataset_and_constructor(tmp_path: Path) -> None:
     # (C): the experiment is backtest:{dataset_id}:{constructor}; a changed cost
     # stays a trial of the same experiment, a changed constructor does not.
@@ -736,7 +720,6 @@ def test_lots_are_raw_and_the_ledger_is_adjusted(tmp_path: Path) -> None:
     assert result.equity[SESSIONS[1]] == Decimal("10000000")
 
 
-@PENDING_ADJUSTED_FIELDS
 def test_the_trade_log_carries_adjusted_terms_for_audit(tmp_path: Path) -> None:
     # REVISION 2: beside the raw quantity and price, each trade carries the
     # same in adjusted terms. 200 raw at 20,000 with factor 0.5 is 400
@@ -749,7 +732,6 @@ def test_the_trade_log_carries_adjusted_terms_for_audit(tmp_path: Path) -> None:
     assert buy.adjusted_quantity * buy.adjusted_price == buy.filled_quantity * buy.price
 
 
-@PENDING_VENUE
 def test_a_dataset_with_a_name_off_hose_is_refused(tmp_path: Path) -> None:
     # Rule 3 (Lead B): v1 refuses a dataset whose venue is not HOSE, even for a
     # name the strategy never targets; it never approximates another venue.
@@ -879,7 +861,6 @@ def test_a_deferred_buy_is_superseded_by_a_newer_rebalance(tmp_path: Path) -> No
     assert bbb == [(SESSIONS[7], 500)]
 
 
-@PENDING_M2
 def test_a_deferred_buy_is_capped_by_the_volume_of_f_plus_2(tmp_path: Path) -> None:
     # M2. As the T+2 cash case: aaa sold at session 4, the bbb buy deferred to
     # session 7. bbb trades 1,000 at session 6 (f+2, the last session known at

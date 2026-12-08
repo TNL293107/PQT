@@ -33,24 +33,19 @@ from personal_quant.research.history import PointInTimeHistory
 from personal_quant.research.protocols import Bar, Dataset, Lookback, PeriodReturn
 
 __all__ = [
-    "EXPERIMENT",
     "STRATEGY",
     "BacktestConfig",
     "BacktestResult",
     "Trade",
+    "experiment_name",
     "run_backtest",
 ]
 
 STRATEGY = "backtest"
 """The U9 strategy every backtest run records (ADR-039 rule 10)."""
 
-EXPERIMENT = "backtest"
-"""The one experiment all backtests are trials of (ADR-039 rule 10).
-
-Rule 10's "its own experiment" is one experiment for backtests, apart from the
-factor evaluations: a changed strategy, cost or cap is a new trial of it, told
-apart by its ``params`` hash, so ``trial_count`` counts every configuration tried.
-"""
+_FIXED_TARGETS = "fixed_targets"
+"""The constructor named in the experiment when the run is given weights, not a constructor."""
 
 _TOLERANCE = 1e-9
 
@@ -181,7 +176,6 @@ def run_backtest(
     lookback: Lookback | None = None,
     strategy: str | None = None,
     constructor: str | None = None,
-    experiment: str = EXPERIMENT,
 ) -> BacktestResult:
     """Replay target weights over one dataset build (ADR-039).
 
@@ -196,7 +190,6 @@ def run_backtest(
         lookback: The weight function's lookback.
         strategy: The strategy's name for the run's parameters.
         constructor: The portfolio constructor's name for the run's parameters.
-        experiment: The U9 experiment; one for all backtests by default.
 
     Returns:
         The trade log, the equity curve, the per-period returns and the run.
@@ -258,7 +251,7 @@ def run_backtest(
     final = equity[sessions[-1]] if sessions else config.initial_capital
 
     run = RunRecord(
-        experiment=experiment,
+        experiment=experiment_name(manifest.dataset_id, constructor),
         strategy=STRATEGY,
         universe_code=manifest.universe_code,
         universe_as_of=None
@@ -282,6 +275,18 @@ def run_backtest(
     )
 
     return BacktestResult(trades, equity, period_returns, book.cash(), run)
+
+
+def experiment_name(dataset_id: str, constructor: str | None) -> str:
+    """The U9 experiment a backtest is a trial of: ``backtest:{dataset_id}:{constructor}``.
+
+    Rule 10's "its own experiment", made concrete by Lead decision C: one per
+    dataset and portfolio constructor. A changed cost, cap or capital is a new
+    trial of it, told apart by its ``params`` hash, so ``trial_count`` counts
+    every configuration tried; a changed constructor is another experiment.
+    A run given fixed weights rather than a constructor is named ``fixed_targets``.
+    """
+    return f"{STRATEGY}:{dataset_id}:{constructor or _FIXED_TARGETS}"
 
 
 def _plan(
