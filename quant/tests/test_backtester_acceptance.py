@@ -1,23 +1,26 @@
 """Sprint 12 acceptance for the backtester (ADR-039), written by QA + QC before the code.
 
-Every test is ``xfail(strict=True)`` until Dev's backtester lands: each fails
-today because the module below does not exist, and a strict xfail turns red
-the moment one passes, so Dev removes the marker as each rule is built. Every
-number is invented (ADR-041); none is a real price.
+The engine has landed. A rule it does not implement yet carries its own
+``xfail(strict=True)`` with the reason, so the marker turns red the moment the
+rule is built and Dev removes it. Every number is invented (ADR-041); none is
+a real price.
 
-Proposed minimal interface, in ``personal_quant.backtesting.engine``. Change the
-names only by agreement with QA + QC, so these stay the oracle:
+The interface, in ``personal_quant.backtesting.engine``. Change the names only
+by agreement with QA + QC, so these stay the oracle:
 
 * ``BacktestConfig(costs: CostModel, participation: float, initial_capital:
   Decimal, lot: int = 100)``. ``participation`` is a fraction of the signal
   session's volume (ADR-039 rule 6); ``lot`` 1 turns lots off for the
-  reconciliation. A target quantity is ``floor(weight x capital-at-t /
-  ADJUSTED open-of-the-fill-bar)`` before lots, the cap and cash. Quantities,
-  cash and marks are in adjusted shares and adjusted prices (ADR-039 rule 7);
-  raw prices (adjusted / ``price_factor``) serve only the rule 4 band test
-  and its flags. ``run_backtest`` raises ``ValueError`` for a venue other
-  than HOSE (rule 3), and for a negative weight or weights summing above 1
-  (rule 9).
+  reconciliation. Units (ADR-039 rule 7, Moderator option (a)):
+  - Orders are sized and lotted in RAW shares at the fill bar, the shares the
+    exchange trades: ``floor(weight x capital / raw open)``, then lots.
+  - The rule 6 cap is counted in adjusted shares (t's volume), converted to
+    raw at the fill bar's ``price_factor``, then lotted.
+  - The ledger, cash and marks are ADJUSTED. Raw price = adjusted /
+    ``price_factor`` and raw shares = adjusted x ``price_factor``, so cash
+    moves raw qty x raw price = adjusted qty x adjusted price.
+  ``run_backtest`` raises ``ValueError`` for a dataset with any name off HOSE
+  (rule 3), and for a negative weight or weights summing above 1 (rule 9).
 * ``run_backtest(dataset, targets, config, *, settle_days=3) -> BacktestResult``.
   ``settle_days`` is how many sessions after a fill its shares and cash are
   usable (3: the open of f+3, ADR-039 rule 2); the reconciliation passes 0.
@@ -34,9 +37,10 @@ names only by agreement with QA + QC, so these stay the oracle:
   (``list[PeriodReturn]``, rebalance to rebalance), ``cash`` (final, VND),
   ``run`` (the ``RunRecord`` of rule 10, ``research.experiments``).
 * ``Trade``: ``session``, ``instrument_id``, ``side`` (``"buy"``/``"sell"``),
-  ``target_quantity``, ``filled_quantity``, ``price`` (the ADJUSTED fill
-  price, or the open an unfilled order was judged at), ``raw_price``
-  (``price`` / ``price_factor``, for audit),
+  ``target_quantity`` and ``filled_quantity`` (RAW shares), ``price`` (the
+  RAW fill price, or the raw open an unfilled order was judged at),
+  ``adjusted_quantity`` and ``adjusted_price`` (the same in adjusted terms,
+  for audit),
   ``reason`` (why filled differs from target: ``"lot"``, ``"cap"``, ``"lock"``,
   ``"t2_deferral"``, ``"cash"``, or ``None``; a deferred order is logged at
   each session it could not fill, with ``filled_quantity`` 0), ``flags`` (a set: ``"near_band"``
@@ -70,9 +74,24 @@ SESSIONS = weekdays(date(2027, 1, 4), 12)
 DATASET = "b0a1c2d3e4f50617"
 BIG = 10_000_000  # volume: the cap never binds unless a test lowers it
 
-# The engine module does not exist until Dev builds it, so its result and
-# config are typed Any here; the asserts below are the contract.
+# The engine is imported by name and its result typed Any, so the asserts below
+# stay the contract rather than the engine's own annotations.
 Result = Any
+
+# Rules the engine does not implement yet (Lead, 2026-12-08). Strict: each turns
+# red the moment its rule lands, and Dev removes the marker then.
+PENDING_ADJUSTED_FIELDS = pytest.mark.xfail(
+    strict=True, reason="Trade.adjusted_quantity/adjusted_price not built yet (REVISION 2)"
+)
+PENDING_VENUE = pytest.mark.xfail(
+    strict=True, reason="rule 3 (B): engine refuses only TARGETED off-HOSE names, not the dataset"
+)
+PENDING_M2 = pytest.mark.xfail(
+    strict=True, reason="M2: deferred fill still capped by t's volume, not f+2's"
+)
+PENDING_EXPERIMENT_NAME = pytest.mark.xfail(
+    strict=True, reason="(C): engine names the experiment 'backtest', not backtest:{id}:{ctor}"
+)
 
 FREE = CostModel(buy_fee=0.0, sell_fee=0.0, sell_tax=0.0, spread=0.0, slippage=0.0)
 COSTS = CostModel(buy_fee=0.0015, sell_fee=0.0015, sell_tax=0.001, spread=0.002, slippage=0.0005)
@@ -262,8 +281,7 @@ def test_the_lock_is_judged_on_raw_prices_not_adjusted_ones(tmp_path: Path) -> N
 
     first = _fills(result, "buy")[0]
     assert (first.filled_quantity, first.reason) == (0, "lock")
-    assert first.price == Decimal("21350") * factor  # price is adjusted (Lead, H1)
-    assert first.raw_price == Decimal("21350")  # raw_price is kept for audit
+    assert first.price == Decimal("21350")  # the trade log is in RAW terms (REVISION 2)
 
 
 # --- Costs (rule 5) -----------------------------------------------------------
@@ -560,12 +578,11 @@ def test_a_fill_within_two_ticks_of_a_band_edge_is_flagged(tmp_path: Path) -> No
 # --- Look-ahead and recording (rules 1, 10) -------------------------------------
 
 
-def test_a_strategy_reading_a_bar_after_t_is_refused(tmp_path: Path) -> None:
-    # Rule 1: the signal is computed through the harness. A target that names a
-    # session not in the dataset's rebalance grid, or a weight function reading
-    # t+1, is refused; here: a target dated after the last session.
+def test_a_target_dated_off_the_dataset_sessions_is_refused(tmp_path: Path) -> None:
+    # Input validation, not look-ahead: a rebalance must be one of the
+    # dataset's sessions. The look-ahead case is the weight-function test below.
     dataset = _write(tmp_path, _flat("aaa", "10000"))
-    with pytest.raises((LookAheadError, ValueError)):
+    with pytest.raises(ValueError, match="not a session"):
         _run(dataset, {date(2099, 1, 1): {"aaa": 1.0}})
 
 
@@ -583,7 +600,10 @@ def test_a_weight_function_reading_a_later_bar_of_the_dataset_is_refused(
     e = _engine()
     config = e.BacktestConfig(costs=FREE, participation=1.0, initial_capital=Decimal("10000000"))
 
-    with pytest.raises(LookAheadError):
+    # The harness's own message: the read session, after the as-of.
+    with pytest.raises(
+        LookAheadError, match=rf"read {SESSIONS[2]}, after its as-of of {SESSIONS[1]}"
+    ):
         e.run_backtest(dataset, peek, config, rebalances=[SESSIONS[1]], lookback=Lookback(2))
 
 
@@ -603,6 +623,22 @@ def test_the_run_is_recorded_as_a_backtest_trial_of_its_dataset(tmp_path: Path) 
     assert {"costs", "participation", "initial_capital"} <= set(free.parameters)
     assert free.experiment == costed.experiment
     assert parameters_hash(free.parameters) != parameters_hash(costed.parameters)
+
+
+@PENDING_EXPERIMENT_NAME
+def test_the_experiment_is_named_by_dataset_and_constructor(tmp_path: Path) -> None:
+    # (C): the experiment is backtest:{dataset_id}:{constructor}; a changed cost
+    # stays a trial of the same experiment, a changed constructor does not.
+    dataset = _write(tmp_path, _flat("aaa", "10000"))
+    e = _engine()
+    config = e.BacktestConfig(costs=FREE, participation=1.0, initial_capital=Decimal("10000000"))
+    targets = {SESSIONS[0]: {"aaa": 0.5}}
+
+    top = e.run_backtest(dataset, targets, config, constructor="TopQuantile").run
+    other = e.run_backtest(dataset, targets, config, constructor="Equal").run
+
+    assert top.experiment == f"backtest:{DATASET}:TopQuantile"
+    assert other.experiment == f"backtest:{DATASET}:Equal"
 
 
 def test_the_run_reproduces(tmp_path: Path) -> None:
@@ -677,22 +713,43 @@ def _factored(
     ]
 
 
-def test_quantities_cash_and_marks_are_in_adjusted_shares(tmp_path: Path) -> None:
-    # H1. price_factor 0.5 throughout: adjusted 10,000, raw 20,000. Weight 0.5
-    # of 10,000,000 targets floor(5,000,000 / 10,000) = 500 adjusted shares (a
-    # raw basis would target 250 and fill 200). Cash 5,000,000; the equity at
-    # the fill session's close is 5,000,000 + 500 x 10,000 = 10,000,000.
+def test_lots_are_raw_and_the_ledger_is_adjusted(tmp_path: Path) -> None:
+    # REVISION 2. price_factor 0.5 throughout: adjusted 10,000, raw 20,000.
+    # Weight 0.5 of 10,000,000 targets floor(5,000,000 / 20,000) = 250 RAW
+    # shares, lotted to 200 raw (= 400 adjusted). Cash 10,000,000 - 200 x
+    # 20,000 = 6,000,000; equity at the fill session's close 6,000,000 + 400 x
+    # 10,000 = 10,000,000. An adjusted-lot engine would fill 500; a raw ledger
+    # marked on the adjusted close would show 8,000,000.
     dataset = _write(tmp_path, _factored(lambda _: Decimal("0.5")))
 
     result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}})
 
     buy = _fills(result, "buy")[0]
-    assert (buy.session, buy.target_quantity, buy.filled_quantity) == (SESSIONS[1], 500, 500)
-    assert (buy.price, buy.raw_price) == (Decimal("10000"), Decimal("20000"))
-    assert result.cash == Decimal("5000000")
+    assert (buy.session, buy.target_quantity, buy.filled_quantity, buy.reason) == (
+        SESSIONS[1],
+        250,
+        200,
+        "lot",
+    )
+    assert buy.price == Decimal("20000")
+    assert result.cash == Decimal("6000000")
     assert result.equity[SESSIONS[1]] == Decimal("10000000")
 
 
+@PENDING_ADJUSTED_FIELDS
+def test_the_trade_log_carries_adjusted_terms_for_audit(tmp_path: Path) -> None:
+    # REVISION 2: beside the raw quantity and price, each trade carries the
+    # same in adjusted terms. 200 raw at 20,000 with factor 0.5 is 400
+    # adjusted at 10,000; their products agree.
+    dataset = _write(tmp_path, _factored(lambda _: Decimal("0.5")))
+
+    buy = _fills(_run(dataset, {SESSIONS[0]: {"aaa": 0.5}}), "buy")[0]
+
+    assert (buy.adjusted_quantity, buy.adjusted_price) == (400, Decimal("10000"))
+    assert buy.adjusted_quantity * buy.adjusted_price == buy.filled_quantity * buy.price
+
+
+@PENDING_VENUE
 def test_a_dataset_with_a_name_off_hose_is_refused(tmp_path: Path) -> None:
     # Rule 3 (Lead B): v1 refuses a dataset whose venue is not HOSE, even for a
     # name the strategy never targets; it never approximates another venue.
@@ -751,33 +808,40 @@ def test_the_buy_and_sell_legs_sum_to_the_round_trip(tmp_path: Path) -> None:
     assert result.cash == Decimal("10000000") - Decimal("28000")
 
 
-def test_the_cap_is_counted_in_adjusted_shares(tmp_path: Path) -> None:
-    # Rule 6. price_factor 0.5 (raw 20,000); session 0's volume is 1,000
-    # ADJUSTED shares, so participation 0.1 caps at 100 adjusted shares against
-    # a target of 500. Un-adjusting the volume (500 raw, cap 50, a zero lot) or
-    # capping a raw-priced value (200) must not pass.
+def test_the_cap_is_counted_in_adjusted_shares_then_converted_to_raw(tmp_path: Path) -> None:
+    # Rule 6, REVISION 2. price_factor 0.5 (raw 20,000); session 0's volume is
+    # 2,000 ADJUSTED shares, so participation 0.1 caps at 200 adjusted = 100 raw
+    # at the fill bar, against a raw target of 250: 100 fill, reason "cap".
+    # Reading the cap as raw (200, lotted target 200 binds first: "lot") or
+    # converting the wrong way (400 raw) must not pass.
     dataset = _write(
-        tmp_path, _factored(lambda _: Decimal("0.5"), lambda i: 1_000 if i == 0 else BIG)
+        tmp_path, _factored(lambda _: Decimal("0.5"), lambda i: 2_000 if i == 0 else BIG)
     )
 
     result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}}, participation=0.1)
 
     buy = _fills(result, "buy")[0]
-    assert (buy.target_quantity, buy.filled_quantity, buy.reason) == (500, 100, "cap")
+    assert (buy.target_quantity, buy.filled_quantity, buy.reason) == (250, 100, "cap")
 
 
 def test_a_holding_keeps_its_adjusted_quantity_across_an_ex_date(tmp_path: Path) -> None:
-    # Rule 7. An invented 2-for-1 bonus at session 6 (factor 0.5 before, 1 from
-    # it; flat 10,000 adjusted). 500 adjusted shares bought at session 1 stay
-    # 500 across the ex-date: the exit ordered at rebalance 6 sells all 500 at
-    # session 7, nothing is re-floored or traded at the ex-date, and the cash
-    # returns to 10,000,000.
+    # Rule 7, REVISION 2. An invented 2-for-1 bonus at session 6 (factor 0.5
+    # before, 1 from it; flat 10,000 adjusted). Session 1 buys 200 raw at 20,000
+    # (= 400 adjusted). The ledger keeps 400 adjusted across the ex-date, which
+    # is 400 raw once the factor is 1: the exit ordered at rebalance 6 sells all
+    # 400 raw at 10,000 at session 7. Nothing is re-floored or traded at the
+    # ex-date, and the cash returns to 10,000,000.
     dataset = _write(tmp_path, _factored(lambda i: Decimal("0.5") if i < 6 else Decimal("1")))
 
     result = _run(dataset, {SESSIONS[0]: {"aaa": 0.5}, SESSIONS[6]: {}})
 
-    filled = [(t.session, t.side, t.filled_quantity) for t in result.trades if t.filled_quantity]
-    assert filled == [(SESSIONS[1], "buy", 500), (SESSIONS[7], "sell", 500)]
+    filled = [
+        (t.session, t.side, t.filled_quantity, t.price) for t in result.trades if t.filled_quantity
+    ]
+    assert filled == [
+        (SESSIONS[1], "buy", 200, Decimal("20000")),
+        (SESSIONS[7], "sell", 400, Decimal("10000")),
+    ]
     assert result.cash == Decimal("10000000")
 
 
@@ -792,14 +856,14 @@ def test_weights_negative_or_summing_above_1_are_refused(
     # Rule 9: weights are non-negative and sum to at most 1 (long-only, unlevered).
     dataset = _write(tmp_path, _flat("aaa", "10000") + _flat("bbb", "10000"), ("aaa", "bbb"))
 
-    with pytest.raises(ValueError, match="weight"):
+    with pytest.raises(ValueError, match=r"(?i)weight"):
         _run(dataset, {SESSIONS[0]: weights})
 
 
 def test_a_deferred_buy_is_superseded_by_a_newer_rebalance(tmp_path: Path) -> None:
     # M1. aaa is held from session 1 and sold at session 4 (f = 4). Rebalance 3
     # wants bbb 1.0: deferred to session 7 (f+3). Rebalance 5 wants bbb 0.5; its
-    # orders reach session 6 and cancel the pending 1.0 buy. The newer buy also
+    # orders are placed at session 6 and cancel the pending 1.0 buy. The newer buy also
     # needs the unsettled proceeds, so it waits for session 7 and fills
     # 0.5 x 10,000,000 / 10,000 = 500: not 1,000, and not 1,500.
     dataset = _write(tmp_path, _flat("aaa", "10000") + _flat("bbb", "10000"), ("aaa", "bbb"))
@@ -815,6 +879,7 @@ def test_a_deferred_buy_is_superseded_by_a_newer_rebalance(tmp_path: Path) -> No
     assert bbb == [(SESSIONS[7], 500)]
 
 
+@PENDING_M2
 def test_a_deferred_buy_is_capped_by_the_volume_of_f_plus_2(tmp_path: Path) -> None:
     # M2. As the T+2 cash case: aaa sold at session 4, the bbb buy deferred to
     # session 7. bbb trades 1,000 at session 6 (f+2, the last session known at
