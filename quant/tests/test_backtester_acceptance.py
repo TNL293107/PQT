@@ -13,7 +13,9 @@ by agreement with QA + QC, so these stay the oracle:
   session's volume (ADR-039 rule 6); ``lot`` 1 turns lots off for the
   reconciliation. Units (ADR-039 rule 7, Moderator option (a)):
   - Orders are sized and lotted in RAW shares at the fill bar, the shares the
-    exchange trades: ``floor(weight x capital / raw open)``, then lots.
+    exchange trades: ``floor(weight x equity / raw open)``, then lots. The
+    equity is valued at the fill bar's open (Lead, 2026-12-08), the same open
+    the market-on-open order fills at, not at the close of t.
   - The rule 6 cap is counted in adjusted shares (t's volume), converted to
     raw at the fill bar's ``price_factor``, then lotted.
   - The ledger, cash and marks are ADJUSTED. Raw price = adjusted /
@@ -515,6 +517,28 @@ def test_lots_make_the_result_depend_on_initial_capital(tmp_path: Path) -> None:
     assert _fills(small, "buy")[0].filled_quantity == _fills(large, "buy")[0].filled_quantity == 100
     assert small.cash == Decimal("50000")
     assert large.cash == Decimal("990000")
+
+
+def test_orders_are_sized_on_the_equity_at_the_fill_bars_open(tmp_path: Path) -> None:
+    # Capital 100,000,000. Session 1 buys 5,000 at 10,000 (weight 0.5): cash
+    # 50,000,000. Rebalance 4 targets 1.0; session 5 opens at 10,500, inside
+    # the 10,700 ceiling over session 4's 10,000 close (four ticks: no flag).
+    #   Equity at the fill open: 50,000,000 + 5,000 x 10,500 = 102,500,000;
+    #   wanted floor(102,500,000 / 10,500) = 9,761, so the buy targets 4,761,
+    #   lotted to 4,700 (49,350,000, within the cash).
+    # Mutant (equity at t's close, 100,000,000): wanted 9,523, target 4,523, 4,500.
+    bars = [
+        SyntheticBar("aaa", s, Decimal("10500") if i >= 5 else Decimal("10000"), volume=BIG)
+        for i, s in enumerate(SESSIONS)
+    ]
+    dataset = _write(tmp_path, bars)
+
+    result = _run(
+        dataset, {SESSIONS[0]: {"aaa": 0.5}, SESSIONS[4]: {"aaa": 1.0}}, capital="100000000"
+    )
+
+    at5 = [t for t in _fills(result, "buy") if t.session == SESSIONS[5]]
+    assert [(t.target_quantity, t.filled_quantity, t.reason) for t in at5] == [(4761, 4700, "lot")]
 
 
 # --- Near-band and partial-lock flags (rule 4) ---------------------------------
