@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -48,6 +49,11 @@ _FIXED_TARGETS = "fixed_targets"
 """The constructor named in the experiment when the run is given weights, not a constructor."""
 
 _TOLERANCE = 1e-9
+
+_EXPERIMENT_NAME = re.compile(r"[a-z0-9][a-z0-9_\-./]{0,127}")
+"""The Domain's experiment alphabet (``Experiment.cs``; the worker's ``_EXPERIMENT``)."""
+
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 Side = Literal["buy", "sell"]
 Reason = Literal["lot", "cap", "lock", "t2_deferral", "cash"]
@@ -105,15 +111,19 @@ class BacktestResult:
 
 @dataclass(slots=True)
 class _Order:
+    """An order held in ADJUSTED shares, the ledger's unit (Lead revision 3).
+
+    It is turned into raw shares only at the bar it fills on, with that bar's
+    ``price_factor``, so an order deferred across an ex-date keeps its size.
+    """
+
     side: Side
     instrument_id: str
-    target: Decimal  # raw shares, before any constraint
-    lotted: Decimal  # raw shares, after the lot, before the cap
-    quantity: Decimal  # raw shares, after the lot and the cap
-    reason: Reason | None
-    placed: int  # session index the order was placed to fill at
+    wanted: Decimal  # the target holding, adjusted shares, before the raw floor
+    held: Decimal  # the holding when the order was placed, adjusted shares
+    exit: bool  # sell the whole holding, whatever it is at the fill
     due: int  # session index from which T+2 lets it fill
-    lot: Decimal  # the lot a cash cut re-floors to
+    lot: Decimal  # the lot, in raw shares
 
 
 @dataclass(slots=True)
@@ -195,7 +205,9 @@ def run_backtest(
         The trade log, the equity curve, the per-period returns and the run.
 
     Raises:
-        ValueError: A cost figure is ``None``, a rebalance is not a session, a
+        ValueError: A weight function comes without a constructor, the
+            experiment name is outside the Domain's alphabet, a cost figure is
+            ``None`` or negative, a rebalance is not a session, a
             weight is negative, weights sum above 1, or a name is not a
             member at its rebalance.
         UnsupportedVenueError: The dataset holds a name not listed on HOSE
@@ -203,6 +215,13 @@ def run_backtest(
         LookAheadError: A weight function read a bar after its rebalance.
     """
     started = datetime.now(UTC)
+
+    if callable(targets) and constructor is None:
+        raise ValueError(
+            "A weight function needs a constructor: the experiment is named by it (rule 10)."
+        )
+
+    experiment = experiment_name(dataset.manifest.dataset_id, constructor)
     legs = LegCosts.of(config.costs)
     rules = _venue(dataset)
     sessions = list(dataset.sessions)
@@ -251,7 +270,7 @@ def run_backtest(
     final = equity[sessions[-1]] if sessions else config.initial_capital
 
     run = RunRecord(
-        experiment=experiment_name(manifest.dataset_id, constructor),
+        experiment=experiment,
         strategy=STRATEGY,
         universe_code=manifest.universe_code,
         universe_as_of=None
@@ -278,15 +297,34 @@ def run_backtest(
 
 
 def experiment_name(dataset_id: str, constructor: str | None) -> str:
-    """The U9 experiment a backtest is a trial of: ``backtest:{dataset_id}:{constructor}``.
+    """The U9 experiment a backtest is a trial of: ``backtest/{dataset_id}/{constructor}``.
 
-    Rule 10's "its own experiment", made concrete by Lead decision C: one per
-    dataset and portfolio constructor. A changed cost, cap or capital is a new
-    trial of it, told apart by its ``params`` hash, so ``trial_count`` counts
-    every configuration tried; a changed constructor is another experiment.
-    A run given fixed weights rather than a constructor is named ``fixed_targets``.
+    Rule 10's "its own experiment", made concrete by Lead decision C (revision
+    3): one per dataset and portfolio constructor. A changed cost, cap or
+    capital is a new trial of it, told apart by its ``params`` hash, so
+    ``trial_count`` counts every configuration tried; a changed constructor is
+    another experiment. The constructor is written in lower snake_case
+    (``TopQuantile`` is ``top_quantile``); a run given fixed weights rather than
+    a constructor is named ``fixed_targets``.
+
+    Raises:
+        ValueError: The name is outside the Domain's experiment alphabet
+            (``Experiment.cs``, the worker's ``_EXPERIMENT``).
     """
-    return f"{STRATEGY}:{dataset_id}:{constructor or _FIXED_TARGETS}"
+    name = f"{STRATEGY}/{dataset_id}/{_snake(constructor or _FIXED_TARGETS)}"
+
+    if _EXPERIMENT_NAME.fullmatch(name) is None:
+        raise ValueError(
+            f"The experiment name {name!r} is not one the Domain accepts: lower-case letters, "
+            "digits and _ - . / only, at most 128 characters."
+        )
+
+    return name
+
+
+def _snake(name: str) -> str:
+    """``TopQuantile`` -> ``top_quantile``, ``HTTPServer`` -> ``http_server``."""
+    return _CAMEL_BOUNDARY.sub("_", name).lower()
 
 
 def _plan(
@@ -352,10 +390,11 @@ def _orders(
     capital: Decimal,
     config: BacktestConfig,
 ) -> list[_Order]:
-    """Turn target weights into orders at fill session i, lotted and capped.
+    """Turn target weights into orders at fill session i, held in adjusted shares.
 
     Capital is the equity at the fill bar's open, the price the order is sized
-    at, so a rebalance to unchanged weights trades nothing.
+    at, so a rebalance to unchanged weights trades nothing. An order whose raw
+    size at this bar is nothing is not placed.
     """
     session = sessions[i]
     lot = Decimal(config.lot)
@@ -367,23 +406,36 @@ def _orders(
         if bar is None:
             continue
 
-        raw_open = bar.open / bar.price_factor
-        held = book.held(name) * bar.price_factor
-        wanted = (Decimal(str(weights.get(name, 0.0))) * capital / raw_open).to_integral_value(
-            ROUND_FLOOR
-        )
-        side: Side = "buy" if wanted > held else "sell"
-        target = wanted - held if side == "buy" else held - wanted
+        held = book.held(name)
+        wanted = Decimal(str(weights.get(name, 0.0))) * capital / bar.open
+        wanted_raw = _whole(wanted * bar.price_factor)
+        held_raw = held * bar.price_factor
 
-        if target <= 0:
+        if wanted_raw == held_raw:
             continue
 
-        # Selling out entirely is not lotted: the whole position goes.
-        lotted = target if side == "sell" and wanted == 0 else _floor(target, lot)
-        quantity, reason = _capped(dataset, sessions, i, name, bar, target, lotted, config)
-        orders.append(_Order(side, name, target, lotted, quantity, reason, i, i, lot))
+        side: Side = "buy" if wanted_raw > held_raw else "sell"
+        # Selling to a target of no raw share is a full exit: it is not lotted.
+        orders.append(_Order(side, name, wanted, held, side == "sell" and wanted_raw == 0, i, lot))
 
     return orders
+
+
+def _sized(order: _Order, bar: Bar, book: _Book) -> Decimal:
+    """The order's raw target at a fill bar: its adjusted size at that bar's factor.
+
+    A full exit is whatever is held then, times the factor: after a cash
+    dividend the adjusted ledger may hold a fractional raw count, which is sold
+    whole so the cash matches the holding's value.
+    """
+    factor = bar.price_factor
+
+    if order.exit:
+        return book.held(order.instrument_id) * factor
+
+    wanted_raw = _whole(order.wanted * factor)
+    held_raw = order.held * factor
+    return wanted_raw - held_raw if order.side == "buy" else held_raw - wanted_raw
 
 
 def _capped(
@@ -426,7 +478,11 @@ def _fill(
     rules: VenueRules,
     settle_days: int,
 ) -> list[_Order]:
-    """Fill what can fill at session i's open, sells first; return the deferred orders."""
+    """Fill what can fill at session i's open, sells first; return the deferred orders.
+
+    Each order is sized in raw shares at this bar, then capped by the volume
+    of session i-1 (rule 6; f+2 for an order deferred to f+3, M2), then lotted.
+    """
     session = sessions[i]
     deferred: list[_Order] = []
 
@@ -437,26 +493,51 @@ def _fill(
             continue
 
         raw_open = bar.open / bar.price_factor
+        target = _sized(order, bar, book)
+
+        if target <= 0:
+            continue
+
+        def log(
+            filled: Decimal,
+            reason: Reason | None,
+            flags: frozenset[str] = frozenset(),
+            *,
+            order: _Order = order,
+            bar: Bar = bar,
+            target: Decimal = target,
+            raw_open: Decimal = raw_open,
+        ) -> None:
+            trades.append(
+                _trade(
+                    session,
+                    order.instrument_id,
+                    order.side,
+                    bar,
+                    target,
+                    filled,
+                    raw_open,
+                    reason,
+                    flags,
+                )
+            )
 
         if order.due > i:
-            _log(trades, session, order, bar, raw_open, Decimal(0), "t2_deferral")
+            log(Decimal(0), "t2_deferral")
             deferred.append(order)
             continue
 
         band = _band(dataset, sessions, i, bar, rules)
 
         if band is not None and _locked(order.side, raw_open, band):
-            _log(trades, session, order, bar, raw_open, Decimal(0), "lock")
+            log(Decimal(0), "lock")
             continue
 
         flags = _flags(raw_open, bar.close / bar.price_factor, band)
-        quantity, reason = order.quantity, order.reason
-
-        if i > order.placed:
-            # A deferred order is capped anew by the volume known at this open (M2).
-            quantity, reason = _capped(
-                dataset, sessions, i, order.instrument_id, bar, order.target, order.lotted, config
-            )
+        lotted = target if order.exit else _floor(target, order.lot)
+        quantity, reason = _capped(
+            dataset, sessions, i, order.instrument_id, bar, target, lotted, config
+        )
 
         if order.side == "sell":
             sellable = book.held(order.instrument_id, i) * bar.price_factor
@@ -464,13 +545,13 @@ def _fill(
             if sellable < quantity:
                 # T+2: wait for the shares this sale needs (rule 2).
                 order.due = _shares_due(book, order.instrument_id, quantity / bar.price_factor, i)
-                _log(trades, session, order, bar, raw_open, Decimal(0), "t2_deferral")
+                log(Decimal(0), "t2_deferral")
                 deferred.append(order)
                 continue
 
             book.take(order.instrument_id, quantity / bar.price_factor)
             book.credit(quantity * raw_open * (1 - legs.sell), i + settle_days, i)
-            _log(trades, session, order, bar, raw_open, quantity, reason, flags)
+            log(quantity, reason, flags)
             continue
 
         cost = quantity * raw_open * (1 + legs.buy)
@@ -479,9 +560,9 @@ def _fill(
             due = _cash_due(book, cost, i)
 
             if due is not None and due > i:
-                # The buy needs unsettled sale cash: deferred, same quantity (rule 2).
+                # The buy needs unsettled sale cash: deferred, same size (rule 2).
                 order.due = due
-                _log(trades, session, order, bar, raw_open, Decimal(0), "t2_deferral")
+                log(Decimal(0), "t2_deferral")
                 deferred.append(order)
                 continue
 
@@ -495,16 +576,7 @@ def _fill(
                 (quantity / bar.price_factor, i + settle_days)
             )
 
-        _log(
-            trades,
-            session,
-            order,
-            bar,
-            raw_open,
-            quantity,
-            reason,
-            flags if quantity > 0 else frozenset(),
-        )
+        log(quantity, reason, flags if quantity > 0 else frozenset())
 
     return deferred
 
@@ -520,44 +592,33 @@ def _trade(
     reason: Reason | None = None,
     flags: frozenset[str] = frozenset(),
 ) -> Trade:
-    """A trade in exchange terms, with its adjusted quantity and price for audit."""
+    """A trade in exchange terms, with its adjusted quantity and price for audit.
+
+    Every number is a plain Decimal (200, never 2E+2). A filled raw quantity
+    that is not whole is flagged ``fractional``: only a full exit after a cash
+    dividend, which the adjusted ledger reinvested, can produce one.
+    """
+    if filled != filled.to_integral_value():
+        flags = flags | {"fractional"}
+
     return Trade(
         session=session,
         instrument_id=name,
         side=side,
-        target_quantity=target,
-        filled_quantity=filled,
-        price=raw_price,
-        adjusted_quantity=filled / bar.price_factor,
-        adjusted_price=raw_price * bar.price_factor,
+        target_quantity=_plain(target),
+        filled_quantity=_plain(filled),
+        price=_plain(raw_price),
+        adjusted_quantity=_plain(filled / bar.price_factor),
+        adjusted_price=_plain(raw_price * bar.price_factor),
         reason=reason,
         flags=flags,
     )
 
 
-def _log(
-    trades: list[Trade],
-    session: date,
-    order: _Order,
-    bar: Bar,
-    price: Decimal,
-    filled: Decimal,
-    reason: Reason | None,
-    flags: frozenset[str] = frozenset(),
-) -> None:
-    trades.append(
-        _trade(
-            session,
-            order.instrument_id,
-            order.side,
-            bar,
-            order.target,
-            filled,
-            price,
-            reason,
-            flags,
-        )
-    )
+def _plain(value: Decimal) -> Decimal:
+    """A Decimal without trailing zeros or an exponent: 2.000E+4 becomes 20000."""
+    normal = value.normalize()
+    return normal.quantize(Decimal(1)) if normal.as_tuple().exponent > 0 else normal  # type: ignore[operator]
 
 
 def _leavers(dataset: Dataset, sessions: Sequence[date], i: int, book: _Book) -> set[str]:
@@ -705,6 +766,11 @@ def _flags(raw_open: Decimal, raw_close: Decimal, band: Band | None) -> frozense
         flags.add("closed_at_limit")
 
     return frozenset(flags)
+
+
+def _whole(quantity: Decimal) -> Decimal:
+    """Floor to whole shares."""
+    return quantity.to_integral_value(ROUND_FLOOR)
 
 
 def _floor(quantity: Decimal, lot: Decimal) -> Decimal:

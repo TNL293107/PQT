@@ -4,6 +4,8 @@
 * A dataset holding a name not listed on HOSE is refused (decision B, rule 3).
 * A deferred order filling at f+3 is capped by the volume of f+2 (decision M2).
 * The dataset reader carries each bar's ``price_factor`` (rule 4).
+* An order deferred across an ex-date keeps its size in adjusted shares (revision 3).
+* The experiment is ``backtest/{dataset_id}/{constructor}``, Domain-valid (revision 3).
 
 Every number is invented (ADR-041).
 """
@@ -18,9 +20,16 @@ from pathlib import Path
 import pytest
 
 from personal_quant.analytics.calibration import CostModel
-from personal_quant.backtesting.engine import BacktestConfig, BacktestResult, run_backtest
+from personal_quant.backtesting.engine import (
+    BacktestConfig,
+    BacktestResult,
+    experiment_name,
+    run_backtest,
+)
 from personal_quant.backtesting.venue import UnsupportedVenueError
 from personal_quant.research.datasets import CanonicalDataset, LocalDatasetProvider
+from personal_quant.research.history import PointInTimeHistory
+from personal_quant.research.protocols import Lookback
 from synthetic import SyntheticBar, SyntheticDataset, weekdays, write_dataset
 
 SESSIONS = weekdays(date(2027, 1, 4), 12)
@@ -126,3 +135,127 @@ def test_the_reader_carries_each_bars_price_factor(tmp_path: Path) -> None:
         Decimal(1),
         Decimal(1),
     ]
+
+
+# --- Revision 3: orders held in adjusted shares across an ex-date ---------------
+
+
+def _bonus_at(name: str, ex: int, volume: int = BIG) -> list[SyntheticBar]:
+    # An invented 2-for-1 bonus at session ``ex``: adjusted flat at 10,000, so
+    # raw 20,000 before the ex-date and 10,000 from it; no market move.
+    return [
+        SyntheticBar(
+            name,
+            s,
+            Decimal("10000"),
+            volume=volume,
+            price_factor=Decimal("0.5") if i < ex else Decimal("1"),
+        )
+        for i, s in enumerate(SESSIONS)
+    ]
+
+
+def test_a_buy_deferred_across_an_ex_date_buys_the_whole_target(tmp_path: Path) -> None:
+    # aaa is sold at the open of session 4; the bbb buy placed there (raw
+    # 20,000: 500 raw = 1,000 adjusted) waits for that cash until session 7,
+    # after bbb's bonus at session 5. It must buy 1,000 raw at 10,000, not the
+    # 500 raw the placement bar implied, which would leave half the cash idle.
+    bars = [SyntheticBar("aaa", s, Decimal("10000"), volume=BIG) for s in SESSIONS]
+    dataset = _write(tmp_path, bars + _bonus_at("bbb", 5), ("aaa", "bbb"))
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 1.0}, SESSIONS[3]: {"bbb": 1.0}})
+
+    filled = [t for t in result.trades if t.instrument_id == "bbb" and t.filled_quantity > 0]
+    assert [(t.session, t.filled_quantity, t.price) for t in filled] == [
+        (SESSIONS[7], Decimal(1000), Decimal(10000))
+    ]
+    assert result.cash == 0
+
+
+def test_a_sell_deferred_across_an_ex_date_sells_the_whole_holding(tmp_path: Path) -> None:
+    # Bought at session 1 at raw 20,000: 500 raw = 1,000 adjusted. The exit
+    # ordered at rebalance 1 waits for T+2 until session 4, after the bonus at
+    # session 3; it must sell all 1,000 raw, not the 500 raw held at placement.
+    dataset = _write(tmp_path, _bonus_at("aaa", 3))
+
+    result = _run(dataset, {SESSIONS[0]: {"aaa": 1.0}, SESSIONS[1]: {}})
+
+    sold = [t for t in result.trades if t.side == "sell" and t.filled_quantity > 0]
+    assert [(t.session, t.filled_quantity) for t in sold] == [(SESSIONS[4], Decimal(1000))]
+    assert result.cash == Decimal("10000000")
+    assert result.equity[SESSIONS[-1]] == Decimal("10000000")
+
+
+# --- Revision 3: the experiment name ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("constructor", "name"),
+    [
+        ("TopQuantile", "backtest/c1d2e3f405162738/top_quantile"),
+        ("Equal", "backtest/c1d2e3f405162738/equal"),
+        ("top_quantile", "backtest/c1d2e3f405162738/top_quantile"),
+        ("HTTPServer", "backtest/c1d2e3f405162738/http_server"),
+        (None, "backtest/c1d2e3f405162738/fixed_targets"),
+    ],
+)
+def test_the_experiment_is_named_in_the_domains_alphabet(
+    constructor: str | None, name: str
+) -> None:
+    assert experiment_name(DATASET, constructor) == name
+
+
+def test_a_constructor_the_domain_cannot_name_is_refused() -> None:
+    with pytest.raises(ValueError, match="experiment"):
+        experiment_name(DATASET, "Top Quantile!")
+
+
+def test_a_weight_function_without_a_constructor_is_refused(tmp_path: Path) -> None:
+    dataset = _write(tmp_path, [SyntheticBar("aaa", s, Decimal("10000")) for s in SESSIONS])
+    config = BacktestConfig(costs=FREE, participation=1.0, initial_capital=Decimal("10000000"))
+
+    def weigh(history: PointInTimeHistory) -> dict[str, float]:
+        return {"aaa": 0.5}
+
+    with pytest.raises(ValueError, match="constructor"):
+        run_backtest(dataset, weigh, config, rebalances=[SESSIONS[0]], lookback=Lookback(1))
+
+
+def test_trade_numbers_are_plain_decimals(tmp_path: Path) -> None:
+    # Lead (revision 3): one type, Decimal, normalised to plain notation, so a
+    # trade never reads 2E+4.
+    bars = [SyntheticBar("aaa", s, Decimal("20000"), volume=BIG) for s in SESSIONS]
+    buy = next(
+        t
+        for t in _run(_write(tmp_path, bars), {SESSIONS[0]: {"aaa": 0.5}}).trades
+        if t.side == "buy"
+    )
+
+    numbers = (buy.target_quantity, buy.filled_quantity, buy.price, buy.adjusted_price)
+    assert [str(n) for n in numbers] == ["250", "200", "20000", "20000"]
+    assert str(buy.adjusted_quantity) == "200"
+
+
+def test_an_exit_after_a_cash_dividend_sells_the_fractional_raw_shares(tmp_path: Path) -> None:
+    # An invented cash dividend at session 3: factor 0.95 before it, 1 from it,
+    # adjusted flat at 9,500 (raw 10,000 before). 1,000 raw bought at session 1
+    # are 1,000 / 0.95 adjusted: the dividend reinvested in the adjusted ledger.
+    # The exit at session 4 sells all of them, 1,052.63... raw at 9,500, so the
+    # cash is the 10,000,000 the position is worth, and the trade says fractional.
+    bars = [
+        SyntheticBar(
+            "aaa",
+            s,
+            Decimal("9500"),
+            volume=BIG,
+            price_factor=Decimal("0.95") if i < 3 else Decimal("1"),
+        )
+        for i, s in enumerate(SESSIONS)
+    ]
+    result = _run(_write(tmp_path, bars), {SESSIONS[0]: {"aaa": 1.0}, SESSIONS[3]: {}})
+
+    sale = next(t for t in result.trades if t.side == "sell" and t.filled_quantity > 0)
+    assert sale.session == SESSIONS[4]
+    assert sale.filled_quantity == Decimal(1000) / Decimal("0.95")
+    assert "fractional" in sale.flags
+    assert abs(result.cash - Decimal("10000000")) < Decimal("1e-12")
