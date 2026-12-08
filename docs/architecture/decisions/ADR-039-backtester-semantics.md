@@ -31,17 +31,24 @@ trial.** The rules:
    session in the dataset. A strategy that reads a bar after t is refused by the harness.
    Daily bars carry no intraday path, so a fill at the open is the only price the replay can
    claim was available.
-2. **T+2.**
-   - A share bought at fill session f is sellable from session f+2.
-   - Sale proceeds from session f settle at f+2.
-   - Buys that need unsettled proceeds are deferred to the open of f+2, with the same target
-     quantities re-checked against that bar's rules.
+2. **T+2.** Shares bought at T arrive around noon on T+2 and are sellable from that afternoon.
+   Sale cash arrives on T+2 at an unverified time. A fill at an open therefore uses both only
+   from **the open of f+3**:
+   - A share bought at fill session f is sellable from the open of f+3.
+   - Sale proceeds from session f are usable from the open of f+3.
+   - A buy that needs unsettled proceeds is deferred to the open of f+3. The same target
+     quantities are re-checked against that bar's rules.
    - A buy that settled cash covers fills at f.
-   **Open point:** if current rules let unsettled sale proceeds fund a same-day buy, this rule
-   is stricter than the market. QA + QC verifies the rule (with the legal research seat if
-   needed) before Accepted.
+   - Grounds (QA + QC research, 2026-12-08):
+     - Circular 120/2020/TT-BTC Art. 7: a buy needs enough money in the account.
+     - Same-day reuse of sale proceeds is a broker advance (a loan), not a market right.
+     - Circular 68/2024/TT-BTC drops pre-funding for foreign institutions only.
+     - Selling shares that have not arrived is not live.
+   - Margin and advances are out of scope.
 3. **Lots.**
    - v1 trades HOSE names only (VN30). Another venue is refused, not approximated.
+   - Each session's venue comes from venue history (ADR-028). A held name that moves off
+     HOSE is sold at the next open as in rule 8, and is not bought there.
    - Quantity is floored to 100 shares; the remainder stays cash.
    - There are no odd lots.
 4. **Bands and locked limits.**
@@ -52,10 +59,13 @@ trial.** The rules:
      The dataset's bars are adjusted, and `bars.parquet` carries each bar's `price_factor`.
      The Python reader must expose it (today it drops it), and raw = adjusted / `price_factor`.
    - "At" means within one tick of the band edge. The band is the reference × (1 ± `PriceLimit`),
-     rounded with the `TickSchedule` rule the inspector uses. The reference is the previous
-     raw close, or the restated reference on an ex-date (ADR-014).
-   - QA + QC found this in review (B1, 2026-12-08). Adjusted prices would test the wrong number
-     before every ex-date and pick the wrong tick band.
+     with ticks from `TickSchedule` (Domain/Exchanges).
+   - The reference is the previous raw close. On an ex-date it is that close restated for the
+     entitlement and rounded to the nearest tick, the rule `TickSchedule` documents.
+   - If PQT's adjustment and the exchange's reference differ, the lock test can be off by one
+     tick. The trade log flags every fill within two ticks of a band edge, so it can be checked.
+   - QA + QC found this in review (B2/B3, 2026-12-08). Adjusted prices would test the wrong
+     number before every ex-date and pick the wrong tick band.
    - A day that opens inside the band fills, even if it later closes at the limit. Daily bars
      cannot say more, and the trade log flags such days.
 5. **Costs.** One cost model in the system: ADR-037's `CostModel`, split per leg.
@@ -64,8 +74,9 @@ trial.** The rules:
    - The two legs sum to `round_trip`.
    - A run with any cost figure `None` is refused, not defaulted.
 6. **Participation cap.**
-   - An order fills at most `participation` × the fill bar's volume, in the dataset's adjusted
-     shares (consistent with adjusted prices).
+   - An order fills at most `participation` × the **signal session t's** volume, in the
+     dataset's adjusted shares. t's volume is known when the order is placed. The fill bar's
+     full-day volume is not known at the open.
    - The unfilled remainder is **dropped**, not carried; the next rebalance re-targets.
    - Turnover is not used: CafeF reports none.
 7. **Corporate actions.**
@@ -79,7 +90,8 @@ trial.** The rules:
    - A held name that leaves the universe is sold at the open of the session after its last
      member session, under rules 4–6.
    - If the dataset has no such bar, the position is closed at its last member close, net of
-     sell costs, and flagged in the trade log.
+     sell costs, and flagged in the trade log. This is the one exception to rule 1's open
+     fills: there is no later price to use.
    - A sale blocked by rule 4 retries at each following open while bars exist.
 9. **Portfolio.**
    - Rebalance sessions are the dataset's.
@@ -92,6 +104,8 @@ trial.** The rules:
     - Each run is a U9 trial in its own experiment, with strategy `backtest` and every
       parameter in `params`: the strategy, constructor, costs, participation and
       `initial_capital`. A changed cost or cap is therefore a new trial.
+    - The trade log records each order's target and filled quantity, and why they differ
+      (lot, cap, lock, T+2 deferral or cash).
     - Artifacts are the daily equity curve, the trade log and the **per-period returns**
       (rebalance to rebalance). Sprint 13's PBO needs the per-period returns for every trial.
     - The run records the dataset's content hash. `reproduce_run` must give an identical
@@ -118,7 +132,12 @@ differ.
 ## Consequences
 
 - Each rule gets a hand-computed test and a mutant that breaks it (the plan's acceptance table).
-  QA + QC writes them, with invented numbers only, after this ADR is Accepted.
+  QA + QC writes them, with invented numbers only, after this ADR is Accepted (ADR-041). The
+  plan's real FPT 2016 case is not a fixture. Four tests are added to the plan's table:
+  - the T+2 deferral to f+3;
+  - the retry while locked (rule 8);
+  - the dependence on `initial_capital` (rule 9);
+  - the partial-lock and near-band flags (rule 4).
 - Value strategies over the current window read no vendor line (ADR-038, fetch dating). The
   first real backtest uses the price features, and the report says why.
 - Every Phase 8 result on this window is exploratory (ADR-033 §5).
