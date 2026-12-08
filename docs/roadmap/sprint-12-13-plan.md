@@ -127,10 +127,10 @@ small** (absent with a reason, never a number from 3 periods):
    configuration was best in-sample, and how it did next).
 2. **Out-of-sample:** a holdout carved from the end of the window, decided
    **before** any run and recorded, so it cannot move after a look.
-3. **Perturbations:** parameter (±lookback, quantiles), universe (drop-one
-   name, drop-one sector), cost (×0.5, ×2); output is the distribution, not a
+3. **Perturbations:** parameter (quantiles ± 1; a lookback step only where the catalogue defines a feature version, none in v1), universe (drop-one
+   name; drop-one sector is out of v1, no point-in-time sector, ADR-040), cost (×0.5, ×2); output is the distribution, not a
    best case.
-4. **Regime split:** define regimes ex ante (e.g. VN-Index above/below a
+4. **Regime split:** define regimes ex ante (a cumulated equal-weight member-return index above/below a
    trailing average, known at t) — never by looking at the strategy's returns.
 5. **Deflated Sharpe Ratio** (Bailey & López de Prado): inputs are the
    strategy's Sharpe, its skew and kurtosis, the number of periods, and
@@ -157,15 +157,16 @@ returns are pure noise (seeded), from which the best in-sample is picked. On it:
 
 | Method | Must show |
 | --- | --- |
-| Out-of-sample | the in-sample winner's OOS mean ≈ 0 (not its IS mean) |
-| Walk-forward | selected-configuration returns ≈ 0 across folds |
-| Deflated Sharpe | the winner's DSR is low (probability ≈ chance) although its raw Sharpe is high |
-| PBO via CSCV | PBO ≥ 0.5 (selection is no better than chance) |
+| Out-of-sample | over 200 seeds, the in-sample winner's mean OOS return is within 2 standard errors of 0 (not its IS mean) |
+| Walk-forward | over 200 seeds, the mean selected-configuration return is within 2 standard errors of 0 |
+| Deflated Sharpe | on pure noise over 200 seeds, DSR ≥ 0.95 on at most 5% although the raw Sharpe is high |
+| PBO via CSCV | pure noise over 200 seeds: mean PBO in [0.45, 0.55]; a memorised library (series demeaned over the in-sample window): PBO ≥ 0.9 (ADR-040) |
 | Perturbation | the winner's edge collapses under small changes |
 
 **The genuine control.** A synthetic strategy with a planted, persistent edge
-(returns = signal + noise, with a known signal-to-noise ratio): DSR high, PBO
-low, OOS ≈ IS. A method that flags this one is broken in the other direction.
+(returns = signal + noise, per-period signal-to-noise 2.0, N = 20, T = 16
+in-sample): over 200 seeds, DSR ≥ 0.95 on at least 90% and PBO ≤ 0.1 on at least 85%,
+and OOS mean > 0 on every seed (ADR-040). A method that flags this one is broken in the other direction.
 
 **Hand values.** DSR on a small case computed from the published formula by
 hand; CSCV on a tiny matrix (e.g. 4 strategies × 8 periods, S = 4) with every
