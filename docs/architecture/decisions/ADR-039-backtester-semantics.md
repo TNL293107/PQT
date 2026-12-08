@@ -169,6 +169,14 @@ and the Moderator's choice of units. Each has a test in `quant/tests/test_backte
   - So an order deferred across an ex-date fills the restated quantity. Without this, a raw
     quantity carried across a 2-for-1 split would buy half of what it should, or leave half the
     holding unsold (Tester, HIGH-1).
+- **Trade quantities and fractional exits (rule 7, Lead, REVISION 3).** The quantities and
+  prices in the trade log are always plain-notation `Decimal`s (never `2.000E+4`).
+  - A quantity is normally a whole number of shares.
+  - After a cash-dividend ex-date, a full exit may come to a fractional number of raw shares.
+    The adjusted series reinvests the dividend in the holding, so `held_adjusted × price_factor`
+    need not be whole.
+  - The engine sells exactly that fraction, so the position closes, and flags the trade
+    `"fractional"`.
 - **Sizing equity (rules 1 and 9).** The "capital" an order is sized on is the equity valued at
   the fill bar's open, the price the market-on-open order fills at. It is not the equity at the
   close of t. Using the same open for the quantity and the valuation keeps them consistent. A
@@ -182,7 +190,7 @@ and the Moderator's choice of units. Each has a test in `quant/tests/test_backte
   by the `price_factor` of t, rounded to the nearest tick. This is "the previous raw close restated
   for the entitlement".
 - **Venue (rule 3).** v1 refuses a dataset in which any name's venue is not HOSE. A name that leaves
-  HOSE mid-window cannot be detected from the manifest. That is a Known limit.
+  HOSE mid-window cannot be detected from the manifest. That is a Known limit (below).
 - **A deferred buy against a newer rebalance (rules 2 and 6).** A buy deferred under rule 2 is
   cancelled when a newer rebalance's orders are placed before it fills. The newer targets
   supersede it, as an unfilled remainder is dropped under rule 6.
@@ -198,3 +206,19 @@ and the Moderator's choice of units. Each has a test in `quant/tests/test_backte
     experiment would otherwise be filed under a guess.
   - Costs, the cap and the capital go in `params`, so a changed cost is a new trial of the same
     experiment.
+
+## Known limits
+
+- **Cash dividends are reinvested through the adjusted ledger.**
+  - The adjusted series carries each cash dividend (rule 7), so a held position grows in raw
+    terms by the dividend instead of crediting cash. A real account receives the dividend as
+    cash and holds a whole number of shares.
+  - A position held across a cash-dividend ex-date can therefore come to a fractional number
+    of raw shares.
+  - A full exit sells that fraction and flags it `"fractional"` (Clarifications). A partial
+    sale is lotted in whole shares as usual.
+  - The equity is right on the adjusted series, but the share count and the cash timing differ
+    from a real account. A raw-share ledger with entitlements would remove this; it is out of
+    scope for v1.
+- **A name leaving HOSE mid-window** cannot be detected from the manifest, so v1 cannot sell it
+  as rule 3 asks. A dataset is refused only when a name's manifest venue is not HOSE.
