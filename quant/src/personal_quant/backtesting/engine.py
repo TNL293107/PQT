@@ -16,18 +16,17 @@ equals adjusted shares x adjusted price.
 
 from __future__ import annotations
 
-import hashlib
 import itertools
-import json
-import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import ROUND_FLOOR, Decimal
 from typing import Literal
 
 from personal_quant.analytics.calibration import CostModel
 from personal_quant.backtesting.costs import LegCosts
+from personal_quant.backtesting.ledger import Book, cash_due, shares_due
+from personal_quant.backtesting.recording import STRATEGY, experiment_name, run_parameters
 from personal_quant.backtesting.venue import Band, VenueRules, reference_price, venue_rules
 from personal_quant.research.experiments import RunRecord
 from personal_quant.research.history import PointInTimeHistory
@@ -42,18 +41,7 @@ __all__ = [
     "run_backtest",
 ]
 
-STRATEGY = "backtest"
-"""The U9 strategy every backtest run records (ADR-039 rule 10)."""
-
-_FIXED_TARGETS = "fixed_targets"
-"""The constructor named in the experiment when the run is given weights, not a constructor."""
-
 _TOLERANCE = 1e-9
-
-_EXPERIMENT_NAME = re.compile(r"[a-z0-9][a-z0-9_\-./]{0,127}")
-"""The Domain's experiment alphabet (``Experiment.cs``; the worker's ``_EXPERIMENT``)."""
-
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 Side = Literal["buy", "sell"]
 Reason = Literal["lot", "cap", "lock", "t2_deferral", "cash"]
@@ -131,91 +119,6 @@ class _Order:
     lot: Decimal  # the lot, in raw shares
 
 
-@dataclass(frozen=True, slots=True)
-class _Lot:
-    """A batch of shares as the exchange counts them: raw, at the factor they were bought at."""
-
-    raw: Decimal
-    factor: Decimal
-    usable: int  # session index from which T+2 lets it be sold
-
-    def raw_at(self, factor: Decimal) -> Decimal:
-        """The batch in raw shares at another factor: multiplied first, exact when unchanged."""
-        return self.raw if factor == self.factor else self.raw * factor / self.factor
-
-
-@dataclass(slots=True)
-class _Book:
-    """Cash and holdings, with what T+2 has not yet released.
-
-    Holdings are kept in raw shares with the factor they were bought at, not as
-    adjusted shares (raw / factor): converting back would round-trip through a
-    division at 28 digits and floor 100 shares to 99.99...9 (HIGH-NEW). The
-    adjusted quantity is ``raw / factor``, and valuation multiplies first.
-    """
-
-    settled: Decimal
-    pending: list[tuple[Decimal, int]] = field(default_factory=list)  # (cash, usable from)
-    holdings: dict[str, list[_Lot]] = field(default_factory=dict)
-
-    def release(self, index: int) -> None:
-        self.settled += sum((cash for cash, usable in self.pending if usable <= index), Decimal(0))
-        self.pending = [(cash, usable) for cash, usable in self.pending if usable > index]
-
-    def cash(self) -> Decimal:
-        return self.settled + sum((cash for cash, _ in self.pending), Decimal(0))
-
-    def held_raw(self, name: str, factor: Decimal, index: int | None = None) -> Decimal:
-        """Raw shares of ``name`` at ``factor``; only those sellable at ``index`` if given."""
-        return sum(
-            (
-                lot.raw_at(factor)
-                for lot in self.holdings.get(name, ())
-                if index is None or lot.usable <= index
-            ),
-            Decimal(0),
-        )
-
-    def value(self, name: str, adjusted_price: Decimal) -> Decimal:
-        """The holding marked at an adjusted price: raw x price / factor, multiplied first."""
-        return sum(
-            (lot.raw * adjusted_price / lot.factor for lot in self.holdings.get(name, ())),
-            Decimal(0),
-        )
-
-    def usable_cash(self, index: int) -> Decimal:
-        return self.settled + sum(
-            (cash for cash, usable in self.pending if usable <= index), Decimal(0)
-        )
-
-    def credit(self, cash: Decimal, usable: int, index: int) -> None:
-        if usable <= index:
-            self.settled += cash
-        else:
-            self.pending.append((cash, usable))
-
-    def add(self, name: str, raw: Decimal, factor: Decimal, usable: int) -> None:
-        self.holdings.setdefault(name, []).append(_Lot(raw, factor, usable))
-
-    def take(self, name: str, raw: Decimal, factor: Decimal) -> None:
-        # Oldest first, in raw shares at ``factor``; the caller has checked they suffice.
-        left = raw
-        kept: list[_Lot] = []
-
-        for lot in sorted(self.holdings.get(name, ()), key=lambda batch: batch.usable):
-            here = lot.raw_at(factor)
-            used = min(here, left)
-            left -= used
-
-            if here - used > 0:
-                kept.append(_Lot(here - used, factor, lot.usable))
-
-        self.holdings[name] = kept
-
-        if not kept:
-            del self.holdings[name]
-
-
 def run_backtest(
     dataset: Dataset,
     targets: Mapping[date, Mapping[str, float]] | Weigh,
@@ -268,7 +171,7 @@ def run_backtest(
     index_of = {session: index for index, session in enumerate(sessions)}
     plan = _plan(dataset, targets, rebalances, lookback, index_of)
 
-    book = _Book(settled=config.initial_capital)
+    book = Book(settled=config.initial_capital)
     trades: list[Trade] = []
     equity: dict[date, Decimal] = {}
     marks: dict[str, Decimal] = {}  # last adjusted close per held name
@@ -307,7 +210,7 @@ def run_backtest(
         )
 
     period_returns = _periods(opens, sessions, equity)
-    parameters = _parameters(
+    parameters = run_parameters(
         targets, config, settle_days, rebalances, lookback, strategy, constructor
     )
     manifest = dataset.manifest
@@ -338,37 +241,6 @@ def run_backtest(
     )
 
     return BacktestResult(trades, equity, period_returns, _plain(book.cash()), run)
-
-
-def experiment_name(dataset_id: str, constructor: str | None) -> str:
-    """The U9 experiment a backtest is a trial of: ``backtest/{dataset_id}/{constructor}``.
-
-    Rule 10's "its own experiment", made concrete by Lead decision C (revision
-    3): one per dataset and portfolio constructor. A changed cost, cap or
-    capital is a new trial of it, told apart by its ``params`` hash, so
-    ``trial_count`` counts every configuration tried; a changed constructor is
-    another experiment. The constructor is written in lower snake_case
-    (``TopQuantile`` is ``top_quantile``); a run given fixed weights rather than
-    a constructor is named ``fixed_targets``.
-
-    Raises:
-        ValueError: The name is outside the Domain's experiment alphabet
-            (``Experiment.cs``, the worker's ``_EXPERIMENT``).
-    """
-    name = f"{STRATEGY}/{dataset_id}/{_snake(constructor or _FIXED_TARGETS)}"
-
-    if _EXPERIMENT_NAME.fullmatch(name) is None:
-        raise ValueError(
-            f"The experiment name {name!r} is not one the Domain accepts: lower-case letters, "
-            "digits and _ - . / only, at most 128 characters."
-        )
-
-    return name
-
-
-def _snake(name: str) -> str:
-    """``TopQuantile`` -> ``top_quantile``, ``HTTPServer`` -> ``http_server``."""
-    return _CAMEL_BOUNDARY.sub("_", name).lower()
 
 
 def _plan(
@@ -412,7 +284,7 @@ def _plan(
 
 
 def _value(
-    book: _Book, bars: Mapping[str, Bar | None], marks: Mapping[str, Decimal], *, open_: bool
+    book: Book, bars: Mapping[str, Bar | None], marks: Mapping[str, Decimal], *, open_: bool
 ) -> Decimal:
     """Equity on the adjusted series: at the open, or the last close where no bar."""
     total = book.cash()
@@ -430,7 +302,7 @@ def _orders(
     weights: Mapping[str, float],
     i: int,
     sessions: Sequence[date],
-    book: _Book,
+    book: Book,
     capital: Decimal,
     config: BacktestConfig,
 ) -> list[_Order]:
@@ -466,7 +338,7 @@ def _orders(
     return orders
 
 
-def _sized(order: _Order, bar: Bar, book: _Book) -> Decimal:
+def _sized(order: _Order, bar: Bar, book: Book) -> Decimal:
     """The order's raw target at a fill bar, sized on raw prices directly.
 
     A full exit is whatever is held then: after a cash dividend the holding
@@ -517,7 +389,7 @@ def _fill(
     sessions: Sequence[date],
     i: int,
     orders: list[_Order],
-    book: _Book,
+    book: Book,
     trades: list[Trade],
     config: BacktestConfig,
     legs: LegCosts,
@@ -590,7 +462,7 @@ def _fill(
 
             if sellable < quantity:
                 # T+2: wait for the shares this sale needs (rule 2).
-                order.due = _shares_due(book, order.instrument_id, quantity, bar.price_factor, i)
+                order.due = shares_due(book, order.instrument_id, quantity, bar.price_factor, i)
                 log(Decimal(0), "t2_deferral")
                 deferred.append(order)
                 continue
@@ -603,7 +475,7 @@ def _fill(
         cost = quantity * raw_open * (1 + legs.buy)
 
         if cost > book.settled:
-            due = _cash_due(book, cost, i)
+            due = cash_due(book, cost, i)
 
             if due is not None and due > i:
                 # The buy needs unsettled sale cash: deferred, same size (rule 2).
@@ -665,7 +537,7 @@ def _plain(value: Decimal) -> Decimal:
     return normal.quantize(Decimal(1)) if normal.as_tuple().exponent > 0 else normal  # type: ignore[operator]
 
 
-def _leavers(dataset: Dataset, sessions: Sequence[date], i: int, book: _Book) -> set[str]:
+def _leavers(dataset: Dataset, sessions: Sequence[date], i: int, book: Book) -> set[str]:
     """Held names whose last member session is i (rule 8)."""
     if i + 1 >= len(sessions):
         return set()
@@ -679,7 +551,7 @@ def _exits(
     sessions: Sequence[date],
     i: int,
     leaving: set[str],
-    book: _Book,
+    book: Book,
     trades: list[Trade],
     config: BacktestConfig,
     legs: LegCosts,
@@ -821,28 +693,6 @@ def _floor(quantity: Decimal, lot: Decimal) -> Decimal:
     return (quantity / lot).to_integral_value(ROUND_FLOOR) * lot
 
 
-def _shares_due(book: _Book, name: str, raw: Decimal, factor: Decimal, i: int) -> int:
-    """The first session index at which ``raw`` shares of ``name`` at ``factor`` are sellable."""
-    total = Decimal(0)
-
-    for lot in sorted(book.holdings.get(name, ()), key=lambda batch: batch.usable):
-        total += lot.raw_at(factor)
-
-        if total >= raw:
-            return max(lot.usable, i)
-
-    return i
-
-
-def _cash_due(book: _Book, cost: Decimal, i: int) -> int | None:
-    """The first session index at which settled plus released cash covers ``cost``."""
-    for usable in sorted({usable for _, usable in book.pending}):
-        if book.usable_cash(usable) >= cost:
-            return max(usable, i)
-
-    return None
-
-
 def _periods(
     opens: Sequence[tuple[date, Decimal]], sessions: Sequence[date], equity: Mapping[date, Decimal]
 ) -> list[PeriodReturn]:
@@ -861,41 +711,3 @@ def _periods(
         returns.append(PeriodReturn(start, sessions[-1], float(equity[sessions[-1]] / before - 1)))
 
     return returns
-
-
-def _parameters(
-    targets: Mapping[date, Mapping[str, float]] | Weigh,
-    config: BacktestConfig,
-    settle_days: int,
-    rebalances: Sequence[date] | None,
-    lookback: Lookback | None,
-    strategy: str | None,
-    constructor: str | None,
-) -> dict[str, object]:
-    """Every input that changes the result, so a changed one is a new trial (rule 10)."""
-    costs = config.costs
-    parameters: dict[str, object] = {
-        "strategy": strategy or getattr(targets, "__qualname__", "fixed_targets"),
-        "constructor": constructor,
-        "costs": {
-            "buy_fee": costs.buy_fee,
-            "sell_fee": costs.sell_fee,
-            "sell_tax": costs.sell_tax,
-            "spread": costs.spread,
-            "slippage": costs.slippage,
-        },
-        "participation": config.participation,
-        "initial_capital": str(config.initial_capital),
-        "lot": config.lot,
-        "settle_days": settle_days,
-    }
-
-    if callable(targets):
-        parameters["rebalances"] = [t.isoformat() for t in rebalances or ()]
-        parameters["lookback"] = None if lookback is None else lookback.sessions
-    else:
-        rendered = {t.isoformat(): dict(sorted(w.items())) for t, w in sorted(targets.items())}
-        canonical = json.dumps(rendered, sort_keys=True, separators=(",", ":"))
-        parameters["targets_hash"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-    return parameters
