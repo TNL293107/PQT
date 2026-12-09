@@ -72,11 +72,25 @@ jobs:
         run: >
           dotnet test backend/tests/PersonalQuant.UnitTests/PersonalQuant.UnitTests.csproj
           --configuration Release --no-build --logger "trx;LogFileName=unit.trx"
+          --collect "Code Coverage;Format=cobertura"
 
       - name: Integration tests
         run: >
           dotnet test backend/tests/PersonalQuant.IntegrationTests/PersonalQuant.IntegrationTests.csproj
           --configuration Release --no-build --logger "trx;LogFileName=integration.trx"
+          --collect "Code Coverage;Format=cobertura"
+
+      # Coverage gate on unit + integration merged: the 2026-12-09 measurements
+      # (Release: 83 lines / 76 branches) minus about 3-5. Generated code and migrations are excluded.
+      - name: Coverage gate
+        run: |
+          dotnet tool restore
+          dotnet reportgenerator "-reports:backend/tests/*/TestResults/*/*.cobertura.xml" -targetdir:coverage/report \
+            "-reporttypes:TextSummary;JsonSummary" "-assemblyfilters:+PersonalQuant.*;-*Tests*" \
+            "-classfilters:-*.Generated*" "-filefilters:-*/obj/*;-*Migrations*"
+          cat coverage/report/Summary.txt
+          jq -e '.summary.linecoverage >= 78 and .summary.branchcoverage >= 72' coverage/report/Summary.json \
+            || { echo "::error::Backend coverage is below 78% lines or 72% branches."; exit 1; }
 
       - name: Upload test results
         if: always()

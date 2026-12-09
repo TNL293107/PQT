@@ -40,6 +40,8 @@ export default defineConfig({
       reporter: ["text", "lcov"],
       include: ["src/**/*.{ts,tsx}"],
       exclude: ["src/**/*.test.{ts,tsx}", "src/main.tsx"],
+      // Gate: the 2026-12-09 measurements (84.4 / 73.3 / 84.6 / 85.2) minus about 3.
+      thresholds: { statements: 81, branches: 70, functions: 81, lines: 82 },
     },
   },
 });

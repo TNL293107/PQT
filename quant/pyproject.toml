@@ -74,6 +74,10 @@ addopts = [
 ]
 filterwarnings = ["error"]
 
+# Coverage gate: CI measured 93% lines on 2026-12-09; the floor is that minus about 3.
+[tool.coverage.report]
+fail_under = 90
+
 # ---------------------------------------------------------------------------
 # ruff — linting and formatting
 # ---------------------------------------------------------------------------
