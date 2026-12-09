@@ -28,4 +28,43 @@ public sealed class ExperimentTests
         // would open a second one and split the trial count.
         Assert.Throws<DomainValidationException>(() => Experiment.Define(name, null, Now));
     }
+
+    [Fact]
+    public void A_new_experiment_has_no_holdout_until_one_is_pre_registered()
+    {
+        var experiment = Experiment.Define("backtest/0123456789abcdef/top_quantile", null, Now);
+
+        Assert.Null(experiment.HoldoutPeriods);
+
+        experiment.PreRegister(8, """{"holdout":8,"regime_lookback":60}""");
+
+        Assert.Equal(8, experiment.HoldoutPeriods);
+        Assert.Equal("""{"holdout":8,"regime_lookback":60}""", experiment.PreRegisteredParameters);
+    }
+
+    [Fact]
+    public void A_holdout_cannot_be_changed_once_fixed()
+    {
+        // ADR-040: the holdout is fixed before the first trial; moving it after
+        // seeing results is exactly what pre-registration prevents.
+        var experiment = Experiment.Define("backtest/0123456789abcdef/top_quantile", null, Now);
+        experiment.PreRegister(8, "{}");
+
+        Assert.Throws<DomainStateException>(() => experiment.PreRegister(6, "{}"));
+        Assert.Equal(8, experiment.HoldoutPeriods);
+    }
+
+    [Theory]
+    [InlineData(0, "{}")]
+    [InlineData(-1, "{}")]
+    [InlineData(1001, "{}")]
+    [InlineData(8, "")]
+    [InlineData(8, "[8]")]
+    public void An_unusable_holdout_or_parameters_are_refused(int holdout, string parameters)
+    {
+        var experiment = Experiment.Define("backtest/0123456789abcdef/top_quantile", null, Now);
+
+        Assert.Throws<DomainValidationException>(() => experiment.PreRegister(holdout, parameters));
+        Assert.Null(experiment.HoldoutPeriods);
+    }
 }

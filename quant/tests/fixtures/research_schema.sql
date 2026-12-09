@@ -35,6 +35,8 @@ CREATE TABLE research.experiments (
     name character varying(128) NOT NULL,
     hypothesis character varying(4000),
     created_at_utc timestamp with time zone NOT NULL,
+    holdout_periods integer,
+    pre_registered_params jsonb,
     CONSTRAINT pk_experiments PRIMARY KEY (id)
 );
 

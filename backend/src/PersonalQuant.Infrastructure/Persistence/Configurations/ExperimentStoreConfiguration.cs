@@ -43,6 +43,14 @@ internal sealed class ExperimentConfiguration : IEntityTypeConfiguration<Experim
         builder.Property(experiment => experiment.CreatedAtUtc)
             .HasColumnName("created_at_utc")
             .IsRequired();
+
+        // ADR-040: fixed before the first trial; the worker refuses a backtest
+        // whose experiment has no holdout.
+        builder.Property(experiment => experiment.HoldoutPeriods).HasColumnName("holdout_periods");
+
+        builder.Property(experiment => experiment.PreRegisteredParameters)
+            .HasColumnName("pre_registered_params")
+            .HasColumnType("jsonb");
     }
 }
 

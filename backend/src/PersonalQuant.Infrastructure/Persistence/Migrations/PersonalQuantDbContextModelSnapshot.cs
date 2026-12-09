@@ -1213,6 +1213,10 @@ namespace PersonalQuant.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at_utc");
 
+                    b.Property<int?>("HoldoutPeriods")
+                        .HasColumnType("integer")
+                        .HasColumnName("holdout_periods");
+
                     b.Property<string>("Hypothesis")
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)")
@@ -1223,6 +1227,10 @@ namespace PersonalQuant.Infrastructure.Persistence.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
                         .HasColumnName("name");
+
+                    b.Property<string>("PreRegisteredParameters")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("pre_registered_params");
 
                     b.HasKey("Id")
                         .HasName("pk_experiments");
@@ -1667,7 +1675,7 @@ namespace PersonalQuant.Infrastructure.Persistence.Migrations
 
                     b.ToTable("universes", "quant", t =>
                         {
-                            t.HasCheckConstraint("ck_universes_coverage", "(coverage_from IS NULL AND coverage_until IS NULL)\r\nOR (coverage_from IS NOT NULL\r\n    AND (coverage_until IS NULL OR coverage_until > coverage_from))");
+                            t.HasCheckConstraint("ck_universes_coverage", "(coverage_from IS NULL AND coverage_until IS NULL)\nOR (coverage_from IS NOT NULL\n    AND (coverage_until IS NULL OR coverage_until > coverage_from))");
                         });
                 });
 
