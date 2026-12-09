@@ -12,6 +12,8 @@ It writes <yyyyMMdd-HHmm>-<role>[-<note>]\ in -Store, with these files:
     pqt.dump          pg_dump custom format (restore with restore-db.ps1)
     roles.sql         pg_dumpall --roles-only; it holds password hashes, so keep it private
     datasets.tgz      the dataset-data volume (Parquet builds and manifests)
+    artifacts.tgz     the artifact-data volume (backtest equity, trades and period returns,
+                      which research.run_artifacts rows point at by path and SHA-256)
     inventory.txt     the latest migration, per-table row counts and per-table content hashes; no figures
     meta.txt          role, repository commit and Postgres image digest of the exporting machine
     SHA256SUMS.txt
@@ -85,6 +87,7 @@ if (-not $User) { $User = 'quant_user' }
 if (-not $Database) { $Database = 'personal_quant' }
 $pgVolume = "${Project}_postgres-data"
 $dsVolume = "${Project}_dataset-data"
+$artVolume = "${Project}_artifact-data"
 Assert-Volume $pgVolume
 
 $parts = @((Get-Date -Format 'yyyyMMdd-HHmm'), $Role)
@@ -126,6 +129,13 @@ if (-not $SkipDatasets) {
         Export-VolumeTar $dsVolume (Join-Path $out 'datasets.tgz') $Image
     } else {
         Write-Warning "No volume $dsVolume; datasets were not exported."
+    }
+    # Travels with the dump: its run_artifacts rows name these files, and a row whose
+    # file stayed behind fails its SHA-256 check on the other machine.
+    if (Test-Volume $artVolume) {
+        Export-VolumeTar $artVolume (Join-Path $out 'artifacts.tgz') $Image
+    } else {
+        Write-Warning "No volume $artVolume; no backtest artifacts were exported."
     }
 }
 
