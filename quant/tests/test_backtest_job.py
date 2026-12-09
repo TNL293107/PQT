@@ -1,0 +1,390 @@
+"""The ``backtest`` job (sprint 12 phase 2): the handler, its artifacts, and ADR-040's refusal.
+
+Every number is invented (ADR-041). The database tests build the research
+schema from ``fixtures/research_schema.sql`` in a throwaway schema, as
+``test_job_queue.py`` does, and are skipped without ``PQT_TEST_DATABASE_URL``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import uuid
+from collections.abc import Iterator, Mapping
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg import sql
+
+from personal_quant.backtesting.artifacts import (
+    KINDS,
+    ArtifactIntegrityError,
+    StoredArtifact,
+    read_artifact,
+)
+from personal_quant.factors.momentum import Momentum
+from personal_quant.research.experiments import (
+    NotPreRegisteredError,
+    RunRecord,
+    insert_run,
+    parameters_hash,
+)
+from personal_quant.research.protocols import FeatureEngine, History, Lookback
+from personal_quant.worker.backtest import backtest_handler
+from personal_quant.worker.handlers import (
+    JobOutcome,
+    JobRejectedError,
+    TrialFailedError,
+    default_handlers,
+)
+from personal_quant.worker.queue import Job, PostgresJobQueue
+from synthetic import SyntheticBar, SyntheticDataset, weekdays, write_dataset
+
+SESSIONS = weekdays(date(2027, 3, 1), 30)
+DATASET = "c0ffee0123456789"
+EXPERIMENT = f"backtest/{DATASET}/top_quantile"
+HORIZON = 3
+RATES = {"aaa": -0.010, "bbb": -0.004, "ccc": 0.000, "ddd": 0.004, "eee": 0.008, "fff": 0.012}
+TRAILING = Momentum(formation=HORIZON, skip=0)
+
+
+class _Crashes:
+    """Fails inside the job, after the payload was accepted."""
+
+    name = "crashes"
+    version = "1"
+    lookback = Lookback(1)
+
+    def compute(self, history: History) -> Mapping[str, float]:
+        raise ZeroDivisionError("planted")
+
+
+ENGINES: list[FeatureEngine] = [TRAILING, _Crashes()]
+
+
+def _write(root: Path) -> None:
+    bars = [
+        SyntheticBar(
+            name, session, Decimal(str(round(20_000 * (1 + rate) ** index, -1))), volume=10_000_000
+        )
+        for name, rate in RATES.items()
+        for index, session in enumerate(SESSIONS)
+    ]
+    write_dataset(
+        root,
+        SyntheticDataset(
+            dataset_id=DATASET,
+            bars=bars,
+            spells={name: [(SESSIONS[0], None)] for name in RATES},
+            request={
+                "universe": "TEST30",
+                "as_of": None,
+                "from": SESSIONS[TRAILING.lookback.sessions - 1].isoformat(),
+                "to": SESSIONS[-1].isoformat(),
+                "interval": "1d",
+                "fundamentals": False,
+                "rebalance_every": HORIZON,
+                "features": [
+                    {"name": engine.name, "version": 1, "lookback": engine.lookback.sessions}
+                    for engine in ENGINES
+                ],
+                "label": {"horizon": HORIZON, "basis": "adjusted"},
+            },
+        ),
+    )
+
+
+def _payload(**changes: object) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "experiment": EXPERIMENT,
+        "dataset_id": DATASET,
+        "dataset_version": 1,
+        "feature": TRAILING.name,
+        "transform_version": "raw",
+        "quantiles": 3,
+        "participation": 0.1,
+        "initial_capital": "100000000",
+        "buy_fee": 0.0015,
+        "sell_fee": 0.0016,
+        "sell_tax": 0.001,
+        "spread": 0.0012,
+        "slippage": 0.0007,
+    }
+    payload.update(changes)
+    return payload
+
+
+def _run(tmp_path: Path, **changes: object) -> tuple[JobOutcome, Path]:
+    datasets, artifacts = tmp_path / "datasets", tmp_path / "artifacts"
+    _write(datasets)
+    return backtest_handler(datasets, artifacts, ENGINES)(_payload(**changes)), artifacts
+
+
+# --- the handler ----------------------------------------------------------------
+
+
+def test_a_backtest_is_one_trial_of_its_constructor_experiment(tmp_path: Path) -> None:
+    outcome, _ = _run(tmp_path)
+
+    assert outcome.run is not None
+    assert (outcome.run.strategy, outcome.run.experiment) == ("backtest", EXPERIMENT)
+    assert outcome.run.dataset_id == DATASET
+    assert outcome.run.parameters["constructor"] == "TopQuantile"
+    assert outcome.run.parameters["quantiles"] == 3
+    assert outcome.run.parameters["strategy"] == f"{TRAILING.name}@1:raw"
+    assert outcome.result["metrics"] == dict(outcome.run.metrics)
+
+
+def test_a_changed_cost_is_a_new_trial_of_the_same_experiment(tmp_path: Path) -> None:
+    first, _ = _run(tmp_path / "a")
+    second, _ = _run(tmp_path / "b", sell_tax=0.002)
+
+    assert first.run is not None
+    assert second.run is not None
+    assert first.run.experiment == second.run.experiment
+    assert parameters_hash(first.run.parameters) != parameters_hash(second.run.parameters)
+
+
+def test_the_same_payload_reproduces_its_equity_curve(tmp_path: Path) -> None:
+    first, a = _run(tmp_path / "a")
+    second, b = _run(tmp_path / "b")
+
+    def equity(outcome: JobOutcome, root: Path) -> Any:  # noqa: ANN401 - JSON
+        return read_artifact(root, next(x for x in outcome.artifacts if x.kind == "equity"))
+
+    assert equity(first, a) == equity(second, b)
+
+
+@pytest.mark.parametrize(
+    ("changes", "named"),
+    [
+        ({"experiment": "backtest/c0ffee0123456789/fixed_targets"}, "trial of"),
+        ({"participation": 0}, "participation"),
+        ({"participation": 1.5}, "participation"),
+        ({"participation": True}, "participation"),
+        ({"initial_capital": 100000000}, "initial_capital"),
+        ({"initial_capital": "-5"}, "initial_capital"),
+        ({"initial_capital": "NaN"}, "initial_capital"),
+        ({"sell_tax": 1.0}, "sell_tax"),
+        ({"quantiles": 0}, "quantiles"),
+        ({"feature": "not_built"}, "not built"),
+        ({"surplus": 1}, "Unknown"),
+    ],
+)
+def test_a_payload_the_job_cannot_use_is_refused(
+    tmp_path: Path, changes: dict[str, Any], named: str
+) -> None:
+    with pytest.raises(JobRejectedError, match=named):
+        _run(tmp_path, **changes)
+
+
+def test_a_missing_field_is_refused(tmp_path: Path) -> None:
+    datasets = tmp_path / "datasets"
+    _write(datasets)
+    payload = _payload()
+    del payload["slippage"]
+
+    with pytest.raises(JobRejectedError, match="Missing"):
+        backtest_handler(datasets, tmp_path / "artifacts", ENGINES)(payload)
+
+
+def test_without_an_artifact_root_every_backtest_is_refused(tmp_path: Path) -> None:
+    datasets = tmp_path / "datasets"
+    _write(datasets)
+
+    with pytest.raises(JobRejectedError, match="PQT_ARTIFACT_ROOT"):
+        backtest_handler(datasets, None, ENGINES)(_payload())
+
+
+def test_a_job_that_fails_after_its_payload_is_accepted_is_a_failed_trial(tmp_path: Path) -> None:
+    with pytest.raises(TrialFailedError, match="planted") as failure:
+        _run(tmp_path, feature="crashes")
+
+    run = failure.value.run
+    assert (run.status, run.strategy, run.experiment) == ("failed", "backtest", EXPERIMENT)
+    assert run.reproduces_run_id is None
+
+
+def test_the_worker_runs_backtests_by_kind(tmp_path: Path) -> None:
+    class _NoRuns:
+        def load(self, run_id: uuid.UUID) -> None:
+            return None
+
+    assert "backtest" in default_handlers(tmp_path, _NoRuns(), tmp_path / "artifacts")
+
+
+# --- the artifacts ----------------------------------------------------------------
+
+
+def test_the_three_artifacts_are_written_under_the_run_and_hash_to_their_rows(
+    tmp_path: Path,
+) -> None:
+    outcome, root = _run(tmp_path)
+    assert outcome.run is not None
+
+    assert [a.kind for a in outcome.artifacts] == list(KINDS)
+
+    for artifact in outcome.artifacts:
+        assert artifact.path == f"runs/{outcome.run.run_id}/{artifact.kind}.json"
+        assert read_artifact(root, artifact) is not None
+
+    periods = read_artifact(root, outcome.artifacts[2])
+    assert periods
+    assert set(periods[0]) == {"start", "end", "value"}
+    trades = read_artifact(root, outcome.artifacts[1])
+    assert trades
+    assert {"session", "side", "target_quantity", "filled_quantity", "price", "reason"} <= set(
+        trades[0]
+    )
+
+
+def test_no_temporary_file_is_left_behind(tmp_path: Path) -> None:
+    _, root = _run(tmp_path)
+
+    assert not [p for p in root.rglob("*") if p.name.endswith(".tmp")]
+
+
+def test_a_tampered_artifact_is_refused_on_read(tmp_path: Path) -> None:
+    outcome, root = _run(tmp_path)
+    equity = outcome.artifacts[0]
+    path = root / equity.path
+    path.write_bytes(path.read_bytes().replace(b'"equity"', b'"equitY"', 1))
+
+    with pytest.raises(ArtifactIntegrityError, match="hashes to"):
+        read_artifact(root, equity)
+
+
+@pytest.mark.parametrize("path", ["../outside.json", "/etc/passwd", "runs/../../x.json"])
+def test_a_path_outside_the_root_is_refused(tmp_path: Path, path: str) -> None:
+    with pytest.raises(ArtifactIntegrityError, match="outside"):
+        read_artifact(tmp_path, StoredArtifact("equity", path, "0" * 64))
+
+
+def test_a_missing_artifact_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ArtifactIntegrityError, match="missing"):
+        read_artifact(tmp_path, StoredArtifact("equity", "runs/x/equity.json", "0" * 64))
+
+
+# --- against PostgreSQL: ADR-040 and the artifact rows ----------------------------
+
+DATABASE_URL = os.environ.get("PQT_TEST_DATABASE_URL", "")
+FIXTURE = Path(__file__).parent / "fixtures" / "research_schema.sql"
+needs_database = pytest.mark.skipif(
+    not DATABASE_URL, reason="Set PQT_TEST_DATABASE_URL to a PostgreSQL database."
+)
+
+
+@pytest.fixture
+def schema() -> Iterator[str]:
+    """Create a throwaway copy of the research schema and drop it afterwards."""
+    name = f"research_test_{uuid.uuid4().hex[:12]}"
+    ddl = re.sub(r"\bresearch(?=[.;])", name, FIXTURE.read_text(encoding="utf-8"))
+
+    with psycopg.connect(DATABASE_URL, autocommit=True) as connection:
+        connection.execute(ddl)
+
+    yield name
+
+    with psycopg.connect(DATABASE_URL, autocommit=True) as connection:
+        connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
+
+
+def _experiment(connection: psycopg.Connection[Any], schema: str, holdout: int | None) -> None:
+    connection.execute(
+        sql.SQL(
+            "INSERT INTO {} (id, name, created_at_utc, holdout_periods, pre_registered_params) "
+            "VALUES (%s, %s, now(), %s, %s)"
+        ).format(sql.Identifier(schema, "experiments")),
+        (
+            uuid.uuid4(),
+            EXPERIMENT,
+            holdout,
+            None if holdout is None else json.dumps({"holdout": holdout}),
+        ),
+    )
+    connection.commit()
+
+
+def _backtest_run() -> RunRecord:
+    now = datetime.now(UTC)
+    return RunRecord(
+        experiment=EXPERIMENT,
+        strategy="backtest",
+        universe_code="TEST30",
+        universe_as_of=None,
+        membership="point_in_time",
+        dataset_id=DATASET,
+        dataset_version=1,
+        schema_version=5,
+        content_hash="a" * 64,
+        factor_version="momentum@1:raw",
+        parameters={"constructor": "TopQuantile"},
+        metrics={"final_equity": 1.0},
+        started_at=now,
+        finished_at=now,
+    )
+
+
+@needs_database
+@pytest.mark.parametrize("holdout", [None, "absent"], ids=["no_holdout", "no_experiment"])
+def test_a_backtest_run_is_refused_without_a_pre_registered_experiment(
+    schema: str, holdout: str | None
+) -> None:
+    with psycopg.connect(DATABASE_URL) as connection:
+        if holdout is None:
+            _experiment(connection, schema, None)
+
+        with (
+            pytest.raises(NotPreRegisteredError, match="holdout_periods"),
+            connection.transaction(),
+            connection.cursor() as cursor,
+        ):
+            insert_run(cursor, schema, None, _backtest_run())
+
+        # Never auto-created: the refusal left no experiment behind.
+        count = connection.execute(
+            sql.SQL("SELECT count(*) FROM {} WHERE name = %s").format(
+                sql.Identifier(schema, "experiments")
+            ),
+            (EXPERIMENT,),
+        ).fetchone()
+        assert count == (0 if holdout == "absent" else 1,)
+
+
+@needs_database
+def test_a_completed_backtest_job_records_its_run_and_artifact_rows_together(
+    schema: str, tmp_path: Path
+) -> None:
+    outcome, _ = _run(tmp_path)
+    assert outcome.run is not None
+    job_id = uuid.uuid4()
+
+    with psycopg.connect(DATABASE_URL) as connection:
+        _experiment(connection, schema, 8)
+        connection.execute(
+            sql.SQL(
+                "INSERT INTO {} (id, kind, payload, status, claimed_by, claimed_at_utc, "
+                "lease_until_utc, attempts, created_at_utc) VALUES (%s, 'backtest', '{{}}'::jsonb, "
+                "'running', 'w1', now(), now() + interval '5 minutes', 1, now())"
+            ).format(sql.Identifier(schema, "jobs")),
+            (job_id,),
+        )
+        connection.commit()
+
+        PostgresJobQueue(connection, schema).complete(
+            Job(job_id, "backtest", {}, 1), "w1", outcome.result, outcome.run, outcome.artifacts
+        )
+
+        rows = connection.execute(
+            sql.SQL("SELECT kind, path, sha256 FROM {} WHERE run_id = %s ORDER BY kind").format(
+                sql.Identifier(schema, "run_artifacts")
+            ),
+            (outcome.run.run_id,),
+        ).fetchall()
+
+    assert rows == sorted((a.kind, a.path, a.sha256) for a in outcome.artifacts)

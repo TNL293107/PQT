@@ -34,12 +34,15 @@ from psycopg.types.json import Jsonb
 import personal_quant
 
 __all__ = [
+    "BACKTEST",
     "ENGINE",
+    "NotPreRegisteredError",
     "RecordedRun",
     "RunRecord",
     "RunStore",
     "code_commit",
     "compare_metrics",
+    "holdout_periods",
     "insert_run",
     "parameters_hash",
 ]
@@ -87,6 +90,35 @@ class RecordedRun:
     parameters: Mapping[str, Any]
     metrics: Mapping[str, float | None]
     commit: str | None
+
+
+BACKTEST = "backtest"
+"""The strategy a backtest run records; its experiment must be pre-registered (ADR-040)."""
+
+
+class NotPreRegisteredError(RuntimeError):
+    """A backtest names an experiment that does not exist with ``holdout_periods`` set (ADR-040)."""
+
+
+def holdout_periods(cursor: psycopg.Cursor[Any], schema: str, experiment: str) -> int | None:
+    """Return an experiment's pre-registered holdout, or ``None`` when it has none or is unknown.
+
+    Args:
+        cursor: A cursor.
+        schema: The research schema.
+        experiment: The experiment's name.
+
+    Returns:
+        The holdout, in periods.
+    """
+    cursor.execute(
+        sql.SQL("SELECT holdout_periods FROM {} WHERE name = %s").format(
+            sql.Identifier(schema, "experiments")
+        ),
+        (experiment,),
+    )
+    row = cursor.fetchone()
+    return None if row is None or row[0] is None else int(row[0])
 
 
 def code_commit() -> str | None:
@@ -156,9 +188,22 @@ def insert_run(
 
     Returns:
         The run's trial index, or ``None`` for a reproduction.
+
+    Raises:
+        NotPreRegisteredError: A backtest run names an experiment that does not
+            exist with ``holdout_periods`` set (ADR-040). Its holdout is fixed
+            before its first trial, so a backtest never auto-creates one.
     """
     experiments = sql.Identifier(schema, "experiments")
     runs = sql.Identifier(schema, "runs")
+
+    # Checked here, in the transaction that records the run, so nothing can
+    # create the experiment between the check and the insert.
+    if run.strategy == BACKTEST and holdout_periods(cursor, schema, run.experiment) is None:
+        raise NotPreRegisteredError(
+            f"Experiment '{run.experiment}' must exist with holdout_periods set before its first "
+            "backtest trial (ADR-040)."
+        )
 
     # The backend names experiments when it queues work; a job queued before
     # experiments existed names none, and gets its kind's.

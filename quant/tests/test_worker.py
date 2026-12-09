@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
+from personal_quant.backtesting.artifacts import StoredArtifact
 from personal_quant.research.experiments import RunRecord
 from personal_quant.worker.handlers import JobOutcome, JobRejectedError, TrialFailedError
 from personal_quant.worker.queue import Job, LeaseLostError
@@ -29,7 +30,12 @@ class _Queue:
         return self.pending.pop(0) if self.pending else None
 
     def complete(
-        self, job: Job, worker: str, result: Mapping[str, Any], run: RunRecord | None = None
+        self,
+        job: Job,
+        worker: str,
+        result: Mapping[str, Any],
+        run: RunRecord | None = None,
+        artifacts: Sequence[StoredArtifact] = (),
     ) -> None:
         if self.lose_lease:
             raise LeaseLostError("lost")

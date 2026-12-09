@@ -115,7 +115,7 @@ class Worker:
             return
 
         try:
-            self._queue.complete(job, self._name, outcome.result, outcome.run)
+            self._queue.complete(job, self._name, outcome.result, outcome.run, outcome.artifacts)
         except LeaseLostError:
             _log.warning("Job %s finished after its lease was lost; result discarded.", job.id)
             return
