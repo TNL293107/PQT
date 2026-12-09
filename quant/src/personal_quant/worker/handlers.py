@@ -26,6 +26,7 @@ from uuid import UUID
 from personal_quant.analytics.calibration import CostModel
 from personal_quant.analytics.calibration_run import calibration_metrics
 from personal_quant.analytics.evaluation import evaluate_factor, factor_correlation
+from personal_quant.backtesting.artifacts import StoredArtifact
 from personal_quant.factors.momentum import Momentum
 from personal_quant.factors.transforms import TRANSFORMS
 from personal_quant.research.datasets import LocalDatasetProvider
@@ -110,6 +111,7 @@ class JobOutcome:
 
     result: Mapping[str, Any]
     run: RunRecord | None = None
+    artifacts: Sequence[StoredArtifact] = ()
 
 
 Handler = Callable[[Mapping[str, Any]], JobOutcome]
@@ -468,22 +470,30 @@ def reproduce_run_handler(
     return handle
 
 
-def default_handlers(dataset_root: Path, runs: RunReader) -> dict[str, Handler]:
+def default_handlers(
+    dataset_root: Path, runs: RunReader, artifact_root: Path | None = None
+) -> dict[str, Handler]:
     """Return every handler the worker runs, by kind.
 
     Args:
         dataset_root: The directory the backend exports datasets into.
         runs: Where recorded runs are read, for reproductions.
+        artifact_root: Where backtest artifacts are written; a backtest is
+            refused without it.
 
     Returns:
         The handlers.
     """
+    # Imported here: the backtest module reuses this one's payload checks.
+    from personal_quant.worker.backtest import BACKTEST, backtest_handler
+
     return {
         MOMENTUM_SLICE: momentum_slice_handler(dataset_root),
         REPRODUCE_RUN: reproduce_run_handler(dataset_root, runs),
         FACTOR_EVALUATION: factor_evaluation_handler(dataset_root),
         FACTOR_CORRELATION: factor_correlation_handler(dataset_root),
         CALIBRATION: calibration_handler(dataset_root),
+        BACKTEST: backtest_handler(dataset_root, artifact_root),
     }
 
 

@@ -5,6 +5,8 @@ Configuration comes from the environment, as everywhere in PQT:
 * ``POSTGRES_HOST``, ``POSTGRES_PORT``, ``POSTGRES_DATABASE`` — where;
 * ``RESEARCH_DB_PASSWORD`` — the ``quant_research`` role's password;
 * ``PQT_DATASET_ROOT`` — the directory the backend exports datasets into;
+* ``PQT_ARTIFACT_ROOT`` — where backtest artifacts are written; without it a
+  backtest job is refused, and every other kind runs;
 * ``WORKER_POLL_SECONDS`` — the wait between polls of an empty queue (5).
 
 A lost database connection is reconnected from with a growing delay rather
@@ -54,6 +56,12 @@ def main() -> int:
         _log.error("PQT_DATASET_ROOT is not set: the worker cannot find the exported datasets.")
         return 2
 
+    artifact_root = os.environ.get("PQT_ARTIFACT_ROOT", "").strip()
+    artifacts = Path(artifact_root) if artifact_root else None
+
+    if artifacts is None:
+        _log.warning("PQT_ARTIFACT_ROOT is not set: backtest jobs will be refused.")
+
     poll = float(os.environ.get("WORKER_POLL_SECONDS", "5") or 5)
     name = f"{socket.gethostname()}:{os.getpid()}"
     stop = threading.Event()
@@ -79,7 +87,7 @@ def main() -> int:
             ) as connection:
                 _log.info("Worker %s connected as %s.", name, settings.username)
                 backoff = 1.0
-                handlers = default_handlers(Path(root), RunStore(connection))
+                handlers = default_handlers(Path(root), RunStore(connection), artifacts)
                 Worker(PostgresJobQueue(connection), handlers, name).run_forever(stop, poll)
         except psycopg.OperationalError as error:
             _log.warning("Database unavailable (%s); retrying in %.0fs.", error, backoff)

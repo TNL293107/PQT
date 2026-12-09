@@ -53,6 +53,9 @@ internal static class Usage
         output.WriteLine("  pqt research submit calibration --dataset <ID> --feature <NAME> --transform raw|wz-1");
         output.WriteLine("                      --cost-model <NAME> --buy-fee F --sell-fee F --sell-tax F --spread F --slippage F");
         output.WriteLine("                      [--version N] [--quantiles 5]  (ADR-037)");
+        output.WriteLine("  pqt research submit backtest --dataset <ID> --feature <NAME> --transform raw|wz-1");
+        output.WriteLine("                      --participation F --capital VND --buy-fee F --sell-fee F --sell-tax F");
+        output.WriteLine("                      --spread F --slippage F [--version N] [--quantiles 5]  (ADR-039, ADR-040)");
         output.WriteLine("  pqt research list [--limit 20]");
         output.WriteLine("  pqt research show <JOB-ID>");
         output.WriteLine("  pqt research runs [--experiment NAME] [--limit 20]");

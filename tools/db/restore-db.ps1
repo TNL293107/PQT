@@ -29,7 +29,8 @@ What it does:
   works only when run by hand. The password reaches Docker through the environment, never the
   command line, and is never printed.
 - It warns when this machine's Postgres image digest differs from the exporting machine's.
-- It restores pqt.dump and datasets.tgz, then writes inventory-restored.txt and compares it with
+- It restores pqt.dump, datasets.tgz and, when the folder has it, artifacts.tgz (the backtest
+  artifacts research.run_artifacts points at). It then writes inventory-restored.txt and compares it with
   inventory.txt: the latest migration, every row count and every table's content hash.
 - After a real restore that matches, HOLDER.txt names -Role.
 #>
@@ -42,6 +43,7 @@ param(
     [string] $Project = 'personal-quant-terminal',
     [string] $PgVolume,
     [string] $DatasetVolume,
+    [string] $ArtifactVolume,
     [string] $Image = 'postgres:17-alpine',
     [switch] $Replace,
     [switch] $Force
@@ -54,11 +56,16 @@ $defaultPg = "${Project}_postgres-data"
 $defaultDs = "${Project}_dataset-data"
 if (-not $PgVolume) { $PgVolume = $defaultPg }
 if (-not $DatasetVolume) { $DatasetVolume = $defaultDs }
+$defaultArt = "${Project}_artifact-data"
 # A dry run writes only to volumes that are not the project's own. It ignores the token.
 $dryRun = ($PgVolume -ne $defaultPg) -and ($DatasetVolume -ne $defaultDs)
 if (-not $dryRun -and (($PgVolume -ne $defaultPg) -or ($DatasetVolume -ne $defaultDs))) {
     throw 'Give both -PgVolume and -DatasetVolume for a dry run, or neither for a real restore.'
 }
+# The artifact volume follows the mode, so a dry run never touches the real one.
+if (-not $ArtifactVolume) { $ArtifactVolume = if ($dryRun) { "$DatasetVolume-artifacts" } else { $defaultArt } }
+if ($dryRun -and $ArtifactVolume -eq $defaultArt) { throw 'A dry run cannot restore into the real artifact volume.' }
+if (-not $dryRun -and $ArtifactVolume -ne $defaultArt) { throw '-ArtifactVolume is for a dry run only.' }
 
 $From = (Resolve-Path $From).Path
 $Store = Split-Path $From -Parent
@@ -67,6 +74,7 @@ Test-Checksums $From
 $dump = Join-Path $From 'pqt.dump'
 if (-not (Test-Path $dump)) { throw "No pqt.dump in $From" }
 $datasets = Join-Path $From 'datasets.tgz'
+$artifacts = Join-Path $From 'artifacts.tgz'
 $dumpSha = Get-FileSha256 $dump
 $folder = Split-Path $From -Leaf
 
@@ -166,8 +174,10 @@ function Reset-Volume([string] $Name, [string] $ComposeName) {
         --label "com.docker.compose.volume=$ComposeName" $Name | Out-Null
 }
 
-# Both volumes are checked before either is touched.
-foreach ($volume in @($PgVolume, $DatasetVolume)) {
+# Every volume is checked before any is touched. The artifact volume only when this folder
+# carries it: an export from before artifacts existed leaves it as it is.
+$checked = @($PgVolume, $DatasetVolume) + $(if (Test-Path $artifacts) { @($ArtifactVolume) } else { @() })
+foreach ($volume in $checked) {
     if (@(docker ps -aq --filter "volume=$volume").Count -gt 0) {
         throw "A container uses $volume. Stop it first (docker compose down, without -v)."
     }
@@ -206,6 +216,13 @@ try {
 if (Test-Path $datasets) {
     Reset-Volume $DatasetVolume 'dataset-data'
     Import-VolumeTar $DatasetVolume $datasets $Image
+}
+
+if (Test-Path $artifacts) {
+    Reset-Volume $ArtifactVolume 'artifact-data'
+    Import-VolumeTar $ArtifactVolume $artifacts $Image
+} else {
+    Write-Warning 'This export carries no artifacts.tgz; the artifact volume was left as it is.'
 }
 
 # --- Verdict ---------------------------------------------------------------------------------------

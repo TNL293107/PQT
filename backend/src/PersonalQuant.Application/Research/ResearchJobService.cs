@@ -181,6 +181,14 @@ public interface IResearchJobService
         CalibrationRequest request,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Queues a backtest of one feature's top quantile, as one trial (ADR-039, ADR-040).</summary>
+    /// <param name="request">What to backtest, the costs, the cap and the capital.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The queued job, or why it was refused.</returns>
+    Task<ResearchJobSubmission> SubmitBacktestAsync(
+        BacktestRequest request,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Queues the re-execution of a recorded run, to diff its metrics.</summary>
     /// <param name="runId">The run to reproduce.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

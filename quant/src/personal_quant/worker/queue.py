@@ -22,7 +22,7 @@ whose lease was lost.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol
@@ -32,6 +32,7 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from personal_quant.backtesting.artifacts import StoredArtifact, insert_artifacts
 from personal_quant.research.experiments import RunRecord, insert_run
 
 __all__ = ["Job", "JobQueue", "LeaseLostError", "PostgresJobQueue"]
@@ -59,9 +60,14 @@ class JobQueue(Protocol):
         ...
 
     def complete(
-        self, job: Job, worker: str, result: Mapping[str, Any], run: RunRecord | None = None
+        self,
+        job: Job,
+        worker: str,
+        result: Mapping[str, Any],
+        run: RunRecord | None = None,
+        artifacts: Sequence[StoredArtifact] = (),
     ) -> None:
-        """Record a job's result, and its run when it produced one."""
+        """Record a job's result, and its run and artifacts when it produced them."""
         ...
 
     def fail(self, job: Job, worker: str, error: str, run: RunRecord | None = None) -> None:
@@ -132,15 +138,21 @@ class PostgresJobQueue:
         )
 
     def complete(
-        self, job: Job, worker: str, result: Mapping[str, Any], run: RunRecord | None = None
+        self,
+        job: Job,
+        worker: str,
+        result: Mapping[str, Any],
+        run: RunRecord | None = None,
+        artifacts: Sequence[StoredArtifact] = (),
     ) -> None:
-        """Record a job's result, and its run, in one transaction.
+        """Record a job's result, and its run and artifacts, in one transaction.
 
         Args:
             job: The job.
             worker: This worker's name.
             result: A JSON-serialisable result.
             run: The run to record in the experiment store, if the job produced one.
+            artifacts: The run's artifact rows; their files are already written.
 
         Raises:
             LeaseLostError: The job is no longer this worker's; nothing is recorded.
@@ -150,6 +162,7 @@ class PostgresJobQueue:
 
             if run is not None:
                 trial = insert_run(cursor, self._schema, job.id, run)
+                insert_artifacts(cursor, self._schema, run.run_id, list(artifacts))
                 recorded["run"] = {"run_id": str(run.run_id), "trial_index": trial}
 
             # Raised inside the transaction, so a lost lease rolls the run back too.

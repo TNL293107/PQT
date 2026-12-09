@@ -52,6 +52,8 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
                 return await SubmitFactorCorrelationAsync(command, cancellationToken).ConfigureAwait(false);
             case ["calibration"]:
                 return await SubmitCalibrationAsync(command, cancellationToken).ConfigureAwait(false);
+            case ["backtest"]:
+                return await SubmitBacktestAsync(command, cancellationToken).ConfigureAwait(false);
         }
 
         if (!command.Validate(
@@ -286,6 +288,82 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
 
         return Queued(submission, $"calibration of {feature} ({transform}) over {datasetId}", version);
     }
+
+    private async Task<int> SubmitBacktestAsync(CommandArguments command, CancellationToken cancellationToken)
+    {
+        // Every figure is declared, never defaulted: a missing fee is not a zero fee, and
+        // lots make the result depend on the capital (ADR-039 rules 5 and 9).
+        string[] figures = ["participation", "capital", "buy-fee", "sell-fee", "sell-tax", "spread", "slippage"];
+
+        if (!command.Validate(["dataset", "version", "feature", "transform", "quantiles", .. figures], out var problem))
+        {
+            output.Problem(problem);
+            return ExitCode.Usage;
+        }
+
+        if (!command.TryRequired("dataset", out var datasetId, out var missing)
+            || !command.TryRequired("feature", out var feature, out missing)
+            || !command.TryRequired("transform", out var transform, out missing))
+        {
+            output.Problem(missing + BacktestUsage);
+            return ExitCode.Usage;
+        }
+
+        var values = new Dictionary<string, decimal>(StringComparer.Ordinal);
+
+        foreach (var figure in figures)
+        {
+            if (!command.TryRequired(figure, out var text, out missing))
+            {
+                output.Problem(missing + BacktestUsage);
+                return ExitCode.Usage;
+            }
+
+            if (!decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value))
+            {
+                output.Problem($"--{figure} {text} is not a non-negative number such as 0.0015.");
+                return ExitCode.Usage;
+            }
+
+            values[figure] = value;
+        }
+
+        if (!command.TryCount("quantiles", 5, out var quantiles, out var badQuantiles))
+        {
+            output.Problem(badQuantiles);
+            return ExitCode.Usage;
+        }
+
+        if (!TryVersion(command, out var version))
+        {
+            return ExitCode.Usage;
+        }
+
+        var submission = await jobs.Value
+            .SubmitBacktestAsync(
+                new BacktestRequest(
+                    datasetId,
+                    Version: version,
+                    Feature: feature,
+                    TransformVersion: transform,
+                    Quantiles: quantiles,
+                    Participation: values["participation"],
+                    InitialCapital: values["capital"],
+                    BuyFee: values["buy-fee"],
+                    SellFee: values["sell-fee"],
+                    SellTax: values["sell-tax"],
+                    Spread: values["spread"],
+                    Slippage: values["slippage"]),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return Queued(submission, $"backtest of {feature} ({transform}) over {datasetId}", version);
+    }
+
+    private const string BacktestUsage =
+        " Usage: pqt research submit backtest --dataset <ID> --feature <NAME> --transform raw|wz-1 "
+            + "--participation F --capital VND --buy-fee F --sell-fee F --sell-tax F --spread F --slippage F "
+            + "[--version N] [--quantiles 5]";
 
     private const string CalibrationUsage =
         " Usage: pqt research submit calibration --dataset <ID> --feature <NAME> --transform raw|wz-1 "

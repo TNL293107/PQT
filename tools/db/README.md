@@ -5,7 +5,7 @@ stick. These scripts move it, and they keep **one live database at a time**.
 
 | Script | What it does |
 | --- | --- |
-| `export-db.ps1` | Writes `pg_dump`, roles, the dataset volume, an inventory and checksums into a new folder in the stick's store |
+| `export-db.ps1` | Writes `pg_dump`, roles, the dataset volume, the backtest artifact volume, an inventory and checksums into a new folder in the stick's store |
 | `restore-db.ps1` | Restores such a folder into this machine's Docker volumes, under the token's rules |
 | `preflight.ps1` | Checks a machine before a restore, before `compose up`, and after it. It prints PASS/WARN/FAIL/SKIP only |
 | `pqt-db-common.ps1` | Shared helpers. Dot-sourced, never run |
