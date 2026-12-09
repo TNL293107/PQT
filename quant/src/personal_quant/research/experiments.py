@@ -36,7 +36,7 @@ import personal_quant
 __all__ = [
     "BACKTEST",
     "ENGINE",
-    "NotPreRegisteredError",
+    "HoldoutNotRegisteredError",
     "RecordedRun",
     "RunRecord",
     "RunStore",
@@ -96,7 +96,7 @@ BACKTEST = "backtest"
 """The strategy a backtest run records; its experiment must be pre-registered (ADR-040)."""
 
 
-class NotPreRegisteredError(RuntimeError):
+class HoldoutNotRegisteredError(RuntimeError):
     """A backtest names an experiment that does not exist with ``holdout_periods`` set (ADR-040)."""
 
 
@@ -190,7 +190,7 @@ def insert_run(
         The run's trial index, or ``None`` for a reproduction.
 
     Raises:
-        NotPreRegisteredError: A backtest run names an experiment that does not
+        HoldoutNotRegisteredError: A backtest run names an experiment that does not
             exist with ``holdout_periods`` set (ADR-040). Its holdout is fixed
             before its first trial, so a backtest never auto-creates one.
     """
@@ -200,7 +200,7 @@ def insert_run(
     # Checked here, in the transaction that records the run, so nothing can
     # create the experiment between the check and the insert.
     if run.strategy == BACKTEST and holdout_periods(cursor, schema, run.experiment) is None:
-        raise NotPreRegisteredError(
+        raise HoldoutNotRegisteredError(
             f"Experiment '{run.experiment}' must exist with holdout_periods set before its first "
             "backtest trial (ADR-040)."
         )

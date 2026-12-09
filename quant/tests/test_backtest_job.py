@@ -29,7 +29,7 @@ from personal_quant.backtesting.artifacts import (
 )
 from personal_quant.factors.momentum import Momentum
 from personal_quant.research.experiments import (
-    NotPreRegisteredError,
+    HoldoutNotRegisteredError,
     RunRecord,
     insert_run,
     parameters_hash,
@@ -340,7 +340,7 @@ def test_a_backtest_run_is_refused_without_a_pre_registered_experiment(
             _experiment(connection, schema, None)
 
         with (
-            pytest.raises(NotPreRegisteredError, match="holdout_periods"),
+            pytest.raises(HoldoutNotRegisteredError, match="holdout_periods"),
             connection.transaction(),
             connection.cursor() as cursor,
         ):
