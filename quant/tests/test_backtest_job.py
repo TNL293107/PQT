@@ -388,3 +388,18 @@ def test_a_completed_backtest_job_records_its_run_and_artifact_rows_together(
         ).fetchall()
 
     assert rows == sorted((a.kind, a.path, a.sha256) for a in outcome.artifacts)
+
+
+def test_the_backend_s_backtest_payload_is_accepted_by_the_worker(tmp_path: Path) -> None:
+    # The fixture the C# side asserts its payload against (ResearchJobServiceBacktestTests).
+    payload: dict[str, Any] = json.loads(
+        (Path(__file__).parent / "fixtures" / "jobs" / "backtest.json").read_text(encoding="utf-8")
+    )
+    assert payload["dataset_id"] == DATASET
+    datasets = tmp_path / "datasets"
+    _write(datasets)
+
+    outcome = backtest_handler(datasets, tmp_path / "artifacts", ENGINES)(payload)
+
+    assert outcome.run is not None
+    assert (outcome.run.strategy, outcome.run.experiment) == ("backtest", EXPERIMENT)

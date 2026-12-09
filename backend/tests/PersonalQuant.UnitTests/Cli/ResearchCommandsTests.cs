@@ -251,6 +251,65 @@ public sealed class ResearchCommandsTests
         Assert.Equal(ExitCode.Usage, code);
     }
 
+    [Fact]
+    public async Task A_backtest_submission_reaches_the_service_with_what_was_typed()
+    {
+        var harness = new Harness();
+
+        var code = await harness.RunAsync(
+            "research", "submit", "backtest",
+            "--dataset", "c0ffee0123456789",
+            "--version", "1",
+            "--feature", "momentum_3_0",
+            "--transform", "raw",
+            "--quantiles", "3",
+            "--participation", "0.1",
+            "--capital", "100000000",
+            "--buy-fee", "0.0015",
+            "--sell-fee", "0.0016",
+            "--sell-tax", "0.001",
+            "--spread", "0.0012",
+            "--slippage", "0.0007");
+
+        Assert.Equal(ExitCode.Ok, code);
+        Assert.Equal(
+            new BacktestRequest(
+                "c0ffee0123456789",
+                Version: 1,
+                Feature: "momentum_3_0",
+                TransformVersion: "raw",
+                Quantiles: 3,
+                Participation: 0.1m,
+                InitialCapital: 100_000_000m,
+                BuyFee: 0.0015m,
+                SellFee: 0.0016m,
+                SellTax: 0.001m,
+                Spread: 0.0012m,
+                Slippage: 0.0007m),
+            harness.Jobs.LastBacktest);
+        Assert.Contains("queued", harness.Result, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    // No --feature.
+    [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--transform", "raw", "--participation", "0.1", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007")]
+    // No --capital: lots make the result depend on it, so it is never defaulted.
+    [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--feature", "size", "--transform", "raw", "--participation", "0.1", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007")]
+    // No --slippage: a missing fee is not a zero fee.
+    [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--feature", "size", "--transform", "raw", "--participation", "0.1", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012")]
+    // A figure that is not a number.
+    [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--feature", "size", "--transform", "raw", "--participation", "x", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007")]
+    // An option the kind does not take.
+    [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--feature", "size", "--transform", "raw", "--participation", "0.1", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007", "--experiment", "mine")]
+    public async Task A_backtest_command_line_the_operator_got_wrong_never_reaches_the_service(params string[] args)
+    {
+        var harness = Harness.WithNothingConstructible();
+
+        var code = await harness.RunAsync(args);
+
+        Assert.Equal(ExitCode.Usage, code);
+    }
+
     private sealed class Harness
     {
         private readonly ResearchCommands _commands;
@@ -297,6 +356,8 @@ public sealed class ResearchCommandsTests
 
         public CalibrationRequest? LastCalibration { get; private set; }
 
+        public BacktestRequest? LastBacktest { get; private set; }
+
         public Guid? LastReproduction { get; private set; }
 
         public void RefuseWith(string reason) => _refusal = reason;
@@ -333,6 +394,18 @@ public sealed class ResearchCommandsTests
                 _refusal is { } reason
                     ? new ResearchJobSubmission(null, reason)
                     : new ResearchJobSubmission(ResearchJob.Submit("factor_evaluation", "{}", Now), null));
+        }
+
+        public Task<ResearchJobSubmission> SubmitBacktestAsync(
+            BacktestRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            LastBacktest = request;
+
+            return Task.FromResult(
+                _refusal is { } reason
+                    ? new ResearchJobSubmission(null, reason)
+                    : new ResearchJobSubmission(ResearchJob.Submit("backtest", "{}", Now), null));
         }
 
         public Task<ResearchJobSubmission> SubmitCalibrationAsync(
