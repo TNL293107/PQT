@@ -153,11 +153,37 @@ def test_cscv_on_8_by_4_with_s_4_matches_the_six_combinations_by_hand() -> None:
 
 def test_cscv_drops_the_earliest_rows_when_t_is_not_a_multiple_of_s() -> None:
     # Two invented rows are put in front. They must be dropped, leaving the
-    # hand case and PBO 2/6. Dropping the two latest rows instead gives 1/6.
+    # hand case and PBO 2/6. Dropping the two latest rows instead gives 4/6.
     padded = [[0.09, 0.09, *t] for t in CSCV]
     padded[3][:2] = [0.50, 0.50]
 
     assert _v().pbo(padded, partitions=4).value == pytest.approx(2 / 6, abs=1e-12)
+
+
+def test_cscv_ranks_ties_by_average_and_counts_w_one_half_as_overfit() -> None:
+    # The padded matrix of the test above, but cut at the front instead: its
+    # last two rows are dropped, so the invented front rows stay in block B0.
+    #   J = {B0,B1}, {B0,B2}: t1 and t2 tie out of sample; the winner's average
+    #       rank is 2.5, so w = 2.5 / 5 = 0.5, which counts as overfit.
+    #   J = {B0,B3}, {B1,B2}: w = 1/5, overfit.
+    #   J = {B1,B3}, {B2,B3}: w = 3/5, not overfit.
+    # PBO = 4/6. Ranking a tie at its highest rank (w = 3/5) or "w < 0.5" changes it.
+    padded = [[0.09, 0.09, *t] for t in CSCV]
+    padded[3][:2] = [0.50, 0.50]
+
+    result = _v().pbo([t[:-2] for t in padded], partitions=4)
+
+    assert result.value == pytest.approx(4 / 6, abs=1e-12)
+
+
+def test_a_three_way_tie_out_of_sample_takes_the_average_rank() -> None:
+    # t0 three times and t3: t0 is 0.866 on any half and t3 is 0. The winner is
+    # position 0 (a tie in-sample) and ties two others at the top out of sample:
+    # ranks 2, 3 and 4 average 3, so w = 3/5 on all 6 combinations: PBO 0.
+    # Ranking a tie at its lowest rank (w = 2/5) would give PBO 1.
+    result = _v().pbo([CSCV[0], CSCV[0], CSCV[0], CSCV[3]], partitions=4)
+
+    assert result.value == 0.0
 
 
 def test_an_in_sample_tie_goes_to_the_lowest_trial_index() -> None:
@@ -242,6 +268,23 @@ def test_each_method_below_its_floor_is_absent_with_a_reason() -> None:
     assert absent(split["down"])
 
 
+def test_walk_forward_selects_on_a_rolling_window_not_an_anchored_one() -> None:
+    # Two trials over 16 periods, train 8, test 2: 4 folds testing rows 8..15.
+    # A is far ahead in rows 0-1 only; afterwards B beats it on every window.
+    #   fold 0, train rows 0-7: A wins (its rows 0-1); it is tested on rows 8-9.
+    #   folds 1-3, train rows 2-9, 4-11, 6-13: A's lead has rolled out, so B
+    #     wins (mean 0.02 against 0.01, same spread) and is tested on rows 10-15.
+    # Concatenated: [0.02, 0.00] + [0.03, 0.01] x 3, mean 0.14 / 8 = 0.0175.
+    # An anchored window keeps rows 0-1 and picks A every fold: mean 0.01.
+    a = [0.30, 0.30] + [0.02, 0.00] * 7
+    b = [-0.30, -0.30] + [0.03, 0.01] * 7
+
+    result = _v().walk_forward([a, b], train=8, test=2)
+
+    assert result.folds == 4
+    assert result.mean == pytest.approx(0.0175, abs=1e-12)
+
+
 def test_the_default_split_gives_4_walk_forward_folds_and_6_combinations() -> None:
     # ADR-040 defaults on 16 in-sample periods: (16 - 8) / 2 = 4 folds; C(4,2) = 6.
     v = _v()
@@ -267,7 +310,8 @@ def test_a_regime_is_read_at_the_period_start_and_never_from_later_sessions() ->
     assert labels == [None, "down", "up", "up"]
 
     # Changing everything after session 62 must not change its label.
-    later = index[:63] + [0.0] * 7
+    # Huge, so a peek at any later session raises the mean and flips it to down.
+    later = index[:63] + [1e9] * 7
     assert v.regime_labels(later, [62], lookback=60) == ["up"]
 
 
