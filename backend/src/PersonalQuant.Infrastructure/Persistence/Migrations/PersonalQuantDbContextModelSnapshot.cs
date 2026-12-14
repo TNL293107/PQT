@@ -1675,7 +1675,7 @@ namespace PersonalQuant.Infrastructure.Persistence.Migrations
 
                     b.ToTable("universes", "quant", t =>
                         {
-                            t.HasCheckConstraint("ck_universes_coverage", "(coverage_from IS NULL AND coverage_until IS NULL)\nOR (coverage_from IS NOT NULL\n    AND (coverage_until IS NULL OR coverage_until > coverage_from))");
+                            t.HasCheckConstraint("ck_universes_coverage", "(coverage_from IS NULL AND coverage_until IS NULL)\r\nOR (coverage_from IS NOT NULL\r\n    AND (coverage_until IS NULL OR coverage_until > coverage_from))");
                         });
                 });
 
