@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using PersonalQuant.Domain.Common;
 
@@ -87,7 +88,11 @@ public sealed partial class Experiment
     /// Fixes the holdout and the pre-registered parameters before any trial (ADR-040).
     /// </summary>
     /// <param name="holdoutPeriods">The holdout, at least 1.</param>
-    /// <param name="parameters">The pre-registered parameters as a JSON object.</param>
+    /// <param name="parameters">
+    /// The pre-registered parameters as a JSON object. Its <c>holdout</c> is set to
+    /// <paramref name="holdoutPeriods"/> when absent, and must equal it when present, so the
+    /// two can never disagree.
+    /// </param>
     /// <exception cref="DomainValidationException">A value is not usable.</exception>
     /// <exception cref="DomainStateException">It was already pre-registered.</exception>
     public void PreRegister(int holdoutPeriods, string parameters)
@@ -104,25 +109,37 @@ public sealed partial class Experiment
                 $"A holdout is 1 to {MaxHoldoutPeriods} periods, not {holdoutPeriods}.");
         }
 
-        if (!IsJsonObject(parameters))
+        if (ParseObject(parameters) is not { } registered)
         {
             throw new DomainValidationException("Pre-registered parameters must be a JSON object.");
         }
 
+        if (!registered.TryGetPropertyValue("holdout", out var stated))
+        {
+            registered["holdout"] = holdoutPeriods;
+        }
+        else if (stated is not JsonValue value
+            || !value.TryGetValue<int>(out var statedPeriods)
+            || statedPeriods != holdoutPeriods)
+        {
+            throw new DomainValidationException(
+                $"The parameters' holdout ({stated?.ToJsonString() ?? "null"}) differs from the holdout "
+                    + $"fixed ({holdoutPeriods}); state it once.");
+        }
+
         HoldoutPeriods = holdoutPeriods;
-        PreRegisteredParameters = parameters;
+        PreRegisteredParameters = registered.ToJsonString();
     }
 
-    private static bool IsJsonObject(string text)
+    private static JsonObject? ParseObject(string text)
     {
         try
         {
-            using var document = JsonDocument.Parse(text);
-            return document.RootElement.ValueKind == JsonValueKind.Object;
+            return JsonNode.Parse(text) as JsonObject;
         }
         catch (Exception exception) when (exception is JsonException or ArgumentException)
         {
-            return false;
+            return null;
         }
     }
 

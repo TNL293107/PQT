@@ -589,7 +589,7 @@ public sealed partial class ResearchJobServiceTests
             Service = new ResearchJobService(
                 Jobs,
                 Experiments,
-                new NoRuns(),
+                Runs,
                 new VersionsOnlyStore(versions),
                 UnitOfWork,
                 new FakeClock(Now));
@@ -600,6 +600,8 @@ public sealed partial class ResearchJobServiceTests
         public FakeJobRepository Jobs { get; } = new();
 
         public FakeUnitOfWork UnitOfWork { get; } = new();
+
+        public FakeRuns Runs { get; } = new();
 
         public ResearchJobService Service { get; }
     }
@@ -633,8 +635,10 @@ public sealed partial class ResearchJobServiceTests
         public void Add(Experiment experiment) => Added.Add(experiment);
     }
 
-    private sealed class NoRuns : IResearchRunRepository
+    private sealed class FakeRuns : IResearchRunRepository
     {
+        public List<ResearchRunView> Held { get; } = [];
+
         public Task<ResearchRunView?> FindAsync(Guid id, CancellationToken cancellationToken = default) =>
             Task.FromResult<ResearchRunView?>(null);
 
@@ -642,7 +646,8 @@ public sealed partial class ResearchJobServiceTests
             string? experimentName,
             int limit,
             CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<ResearchRunView>>([]);
+            Task.FromResult<IReadOnlyList<ResearchRunView>>(
+                [.. Held.Where(view => experimentName is null || view.ExperimentName == experimentName).Take(limit)]);
     }
 
     /// <summary>A store that knows which builds exist and nothing else.</summary>

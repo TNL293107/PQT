@@ -43,6 +43,17 @@ public sealed class ExperimentTests
     }
 
     [Fact]
+    public void Parameters_without_a_holdout_take_the_one_fixed()
+    {
+        // One source of truth: the stored parameters never disagree with holdout_periods.
+        var experiment = Experiment.Define("backtest/0123456789abcdef/top_quantile", null, Now);
+
+        experiment.PreRegister(6, """{ "regime_lookback": 60 }""");
+
+        Assert.Equal("""{"regime_lookback":60,"holdout":6}""", experiment.PreRegisteredParameters);
+    }
+
+    [Fact]
     public void A_holdout_cannot_be_changed_once_fixed()
     {
         // ADR-040: the holdout is fixed before the first trial; moving it after
@@ -62,6 +73,10 @@ public sealed class ExperimentTests
     [InlineData(8, "[8]")]
     [InlineData(8, "{oops")]
     [InlineData(8, "{} {}")]
+    [InlineData(8, """{"holdout":6}""")]
+    [InlineData(8, """{"holdout":8.5}""")]
+    [InlineData(8, """{"holdout":"8"}""")]
+    [InlineData(8, """{"holdout":null}""")]
     public void An_unusable_holdout_or_parameters_are_refused(int holdout, string parameters)
     {
         var experiment = Experiment.Define("backtest/0123456789abcdef/top_quantile", null, Now);

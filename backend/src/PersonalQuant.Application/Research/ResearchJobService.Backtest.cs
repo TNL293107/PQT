@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using PersonalQuant.Application.Abstractions;
 using PersonalQuant.Domain.Common;
 using PersonalQuant.Domain.Research;
 
@@ -153,6 +154,17 @@ internal sealed partial class ResearchJobService
         var experiment = await experiments.FindByNameAsync(name, cancellationToken).ConfigureAwait(false);
         var isNew = experiment is null;
 
+        // ADR-040: the holdout is fixed before the first trial, so an experiment
+        // that already ran one cannot take one now.
+        if (experiment is { HoldoutPeriods: null }
+            && (await runs.ListRecentAsync(name, 1, cancellationToken).ConfigureAwait(false)).Count > 0)
+        {
+            return new ExperimentRegistration(
+                null,
+                $"Experiment '{name}' already has runs; a holdout fixed after a trial is not "
+                    + "pre-registered (ADR-040). Register a new experiment.");
+        }
+
         // The domain holds every rule: the name, the 1..1000 range, a JSON
         // object, and a holdout fixed once.
         try
@@ -170,7 +182,16 @@ internal sealed partial class ResearchJobService
             experiments.Add(experiment);
         }
 
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (UniqueConstraintException)
+        {
+            // Another registration of the same name committed first.
+            return new ExperimentRegistration(
+                null, $"Experiment '{name}' was registered by a concurrent request; its holdout is the one that request fixed.");
+        }
 
         return new ExperimentRegistration(experiment, null);
     }
