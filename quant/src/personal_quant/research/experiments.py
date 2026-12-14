@@ -299,6 +299,18 @@ class RunStore:
         self._connection = connection
         self._schema = schema
 
+    def holdout_periods(self, experiment: str) -> int | None:
+        """Read an experiment's pre-registered holdout (ADR-040).
+
+        Args:
+            experiment: The experiment's name.
+
+        Returns:
+            The holdout, or ``None`` when it has none or is unknown.
+        """
+        with self._connection.transaction(), self._connection.cursor() as cursor:
+            return holdout_periods(cursor, self._schema, experiment)
+
     def load(self, run_id: UUID) -> RecordedRun | None:
         """Read a run and its metrics.
 

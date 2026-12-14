@@ -471,7 +471,10 @@ def reproduce_run_handler(
 
 
 def default_handlers(
-    dataset_root: Path, runs: RunReader, artifact_root: Path | None = None
+    dataset_root: Path,
+    runs: RunReader,
+    artifact_root: Path | None = None,
+    holdouts: Callable[[str], int | None] | None = None,
 ) -> dict[str, Handler]:
     """Return every handler the worker runs, by kind.
 
@@ -479,6 +482,8 @@ def default_handlers(
         dataset_root: The directory the backend exports datasets into.
         runs: Where recorded runs are read, for reproductions.
         artifact_root: Where backtest artifacts are written; a backtest is
+            refused without it.
+        holdouts: Reads an experiment's ``holdout_periods``; a backtest is
             refused without it.
 
     Returns:
@@ -493,7 +498,7 @@ def default_handlers(
         FACTOR_EVALUATION: factor_evaluation_handler(dataset_root),
         FACTOR_CORRELATION: factor_correlation_handler(dataset_root),
         CALIBRATION: calibration_handler(dataset_root),
-        BACKTEST: backtest_handler(dataset_root, artifact_root),
+        BACKTEST: backtest_handler(dataset_root, artifact_root, holdouts),
     }
 
 

@@ -9,13 +9,21 @@ The weights are fixed per rebalance, computed through the harness by the labelle
 dataset (rule 1), and handed to :func:`~personal_quant.backtesting.engine.run_backtest`.
 
 The run is recorded under ``backtest/{dataset_id}/top_quantile`` (ADR-039 rule
-10). That experiment must already exist with ``holdout_periods`` set (ADR-040):
-the store refuses the run otherwise, so a backtest never auto-creates it.
+10). That experiment must already exist with ``holdout_periods`` set (ADR-040).
+The handler reads it before running and refuses the job without it; the store
+refuses the run again inside its transaction, so a backtest never auto-creates it.
+
+Only the OOS job reads the holdout. The metrics a trial surfaces (the job
+result and ``research.runs`` metrics) cover the in-sample periods only; the
+artifacts keep the full series for the OOS job.
+
+A backtest is reproduced by submitting it again: ``reproduce_run`` refuses it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -24,7 +32,12 @@ from typing import Any
 
 from personal_quant.analytics.calibration import CostModel
 from personal_quant.backtesting.artifacts import write_artifacts
-from personal_quant.backtesting.engine import BacktestConfig, experiment_name, run_backtest
+from personal_quant.backtesting.engine import (
+    BacktestConfig,
+    BacktestResult,
+    experiment_name,
+    run_backtest,
+)
 from personal_quant.factors.transforms import TRANSFORMS
 from personal_quant.research.datasets import LocalDatasetProvider
 from personal_quant.research.experiments import BACKTEST, RunRecord
@@ -66,7 +79,10 @@ _FIELDS = frozenset(
 
 
 def backtest_handler(
-    dataset_root: Path, artifact_root: Path | None, engines: Sequence[FeatureEngine] | None = None
+    dataset_root: Path,
+    artifact_root: Path | None,
+    holdouts: Callable[[str], int | None] | None,
+    engines: Sequence[FeatureEngine] | None = None,
 ) -> Handler:
     """Build the handler that backtests one feature's top quantile (ADR-039, ADR-040).
 
@@ -75,6 +91,8 @@ def backtest_handler(
         artifact_root: Where artifacts are written (``PQT_ARTIFACT_ROOT``); every
             job is refused when ``None``, since a run without its artifacts
             cannot be validated (ADR-040).
+        holdouts: Reads an experiment's ``holdout_periods`` from U9; every job
+            is refused when ``None``.
         engines: The features available; the catalogue's when ``None``.
 
     Returns:
@@ -101,6 +119,16 @@ def backtest_handler(
             raise JobRejectedError(
                 f"A {CONSTRUCTOR} backtest of {dataset_id} is a trial of '{expected}', "
                 f"not '{named}'."
+            )
+
+        # Read before running (ADR-040): an unregistered experiment is refused
+        # now, not after the backtest at record time.
+        holdout = None if holdouts is None else holdouts(expected)
+
+        if holdout is None:
+            raise JobRejectedError(
+                f"Experiment '{expected}' must exist with holdout_periods set before its first "
+                "backtest trial (ADR-040). Pre-register it: pqt research experiment register."
             )
 
         started = datetime.now(UTC)
@@ -130,7 +158,11 @@ def backtest_handler(
             failed = _failed_run(expected, strategy, labelled, payload, started)
             raise TrialFailedError(error, failed) from error
 
-        run = replace(result.run, parameters={**result.run.parameters, "quantiles": quantiles})
+        run = replace(
+            result.run,
+            parameters={**result.run.parameters, "quantiles": quantiles},
+            metrics=_in_sample_metrics(result, capital, holdout),
+        )
         result = replace(result, run=run)
         artifacts = write_artifacts(artifact_root, result)
 
@@ -155,6 +187,22 @@ def _targets(
         targets[rebalance.session] = constructor.weights(scores) if scores else {}
 
     return targets
+
+
+def _in_sample_metrics(result: BacktestResult, capital: Decimal, holdout: int) -> dict[str, float]:
+    # The engine's metrics over the periods before the holdout. Periods run open
+    # to open, so a fill at the holdout's first open belongs to the holdout.
+    count = max(len(result.period_returns) - holdout, 0)
+    growth = math.prod(1 + period.value for period in result.period_returns[:count])
+    cutoff = result.period_returns[count].start if count < len(result.period_returns) else date.max
+    trades = sum(1 for t in result.trades if t.filled_quantity > 0 and t.session < cutoff)
+
+    return {
+        "final_equity": float(capital) * growth,
+        "total_return": growth - 1,
+        "trades": float(trades),
+        "periods": float(count),
+    }
 
 
 def _participation(value: object) -> float:

@@ -11,7 +11,7 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -31,6 +31,7 @@ from personal_quant.factors.momentum import Momentum
 from personal_quant.research.experiments import (
     HoldoutNotRegisteredError,
     RunRecord,
+    RunStore,
     insert_run,
     parameters_hash,
 )
@@ -43,6 +44,7 @@ from personal_quant.worker.handlers import (
     default_handlers,
 )
 from personal_quant.worker.queue import Job, PostgresJobQueue
+from personal_quant.worker.runner import Worker
 from synthetic import SyntheticBar, SyntheticDataset, weekdays, write_dataset
 
 SESSIONS = weekdays(date(2027, 3, 1), 30)
@@ -51,6 +53,11 @@ EXPERIMENT = f"backtest/{DATASET}/top_quantile"
 HORIZON = 3
 RATES = {"aaa": -0.010, "bbb": -0.004, "ccc": 0.000, "ddd": 0.004, "eee": 0.008, "fff": 0.012}
 TRAILING = Momentum(formation=HORIZON, skip=0)
+HOLDOUT = 3  # periods; the dataset has about 9
+
+
+def _holdouts(experiment: str) -> int | None:
+    return HOLDOUT if experiment == EXPERIMENT else None
 
 
 class _Crashes:
@@ -67,10 +74,21 @@ class _Crashes:
 ENGINES: list[FeatureEngine] = [TRAILING, _Crashes()]
 
 
-def _write(root: Path) -> None:
+def _price(rate: float, index: int, later: float | None, cut: int) -> Decimal:
+    # Compounded at ``rate``, then at ``later`` after session ``cut`` when given.
+    if later is None or index <= cut:
+        return Decimal(str(round(20_000 * (1 + rate) ** index, -1)))
+
+    return Decimal(str(round(20_000 * (1 + rate) ** cut * (1 + later) ** (index - cut), -1)))
+
+
+def _write(root: Path, later: Mapping[str, float] | None = None, cut: int = 0) -> None:
     bars = [
         SyntheticBar(
-            name, session, Decimal(str(round(20_000 * (1 + rate) ** index, -1))), volume=10_000_000
+            name,
+            session,
+            _price(rate, index, None if later is None else later[name], cut),
+            volume=10_000_000,
         )
         for name, rate in RATES.items()
         for index, session in enumerate(SESSIONS)
@@ -122,7 +140,7 @@ def _payload(**changes: object) -> dict[str, Any]:
 def _run(tmp_path: Path, **changes: object) -> tuple[JobOutcome, Path]:
     datasets, artifacts = tmp_path / "datasets", tmp_path / "artifacts"
     _write(datasets)
-    return backtest_handler(datasets, artifacts, ENGINES)(_payload(**changes)), artifacts
+    return backtest_handler(datasets, artifacts, _holdouts, ENGINES)(_payload(**changes)), artifacts
 
 
 # --- the handler ----------------------------------------------------------------
@@ -190,7 +208,7 @@ def test_a_missing_field_is_refused(tmp_path: Path) -> None:
     del payload["slippage"]
 
     with pytest.raises(JobRejectedError, match="Missing"):
-        backtest_handler(datasets, tmp_path / "artifacts", ENGINES)(payload)
+        backtest_handler(datasets, tmp_path / "artifacts", _holdouts, ENGINES)(payload)
 
 
 def test_without_an_artifact_root_every_backtest_is_refused(tmp_path: Path) -> None:
@@ -198,7 +216,90 @@ def test_without_an_artifact_root_every_backtest_is_refused(tmp_path: Path) -> N
     _write(datasets)
 
     with pytest.raises(JobRejectedError, match="PQT_ARTIFACT_ROOT"):
-        backtest_handler(datasets, None, ENGINES)(_payload())
+        backtest_handler(datasets, None, _holdouts, ENGINES)(_payload())
+
+
+@pytest.mark.parametrize("holdouts", [None, lambda _: None], ids=["no_lookup", "unregistered"])
+def test_a_backtest_of_an_unregistered_experiment_is_refused_before_it_runs(
+    tmp_path: Path, holdouts: Callable[[str], int | None] | None
+) -> None:
+    datasets, artifacts = tmp_path / "datasets", tmp_path / "artifacts"
+    _write(datasets)
+
+    with pytest.raises(JobRejectedError, match="holdout_periods"):
+        backtest_handler(datasets, artifacts, holdouts, ENGINES)(_payload())
+
+    assert not artifacts.exists()
+
+
+def test_the_surfaced_metrics_cover_the_in_sample_periods_only(tmp_path: Path) -> None:
+    # ADR-040: only the OOS job reads the holdout. The same dataset with every
+    # name's rate reversed after the holdout starts records the same metrics,
+    # while the artifacts, which keep the full series, differ.
+    first, root = _run(tmp_path / "a")
+    periods = read_artifact(root, first.artifacts[2])
+    cut = SESSIONS.index(date.fromisoformat(periods[-HOLDOUT]["start"]))
+
+    datasets, artifacts = tmp_path / "b" / "datasets", tmp_path / "b" / "artifacts"
+    reversed_rates = dict(zip(RATES, reversed(RATES.values()), strict=True))
+    _write(datasets, later=reversed_rates, cut=cut)
+    second = backtest_handler(datasets, artifacts, _holdouts, ENGINES)(_payload())
+
+    assert first.run is not None
+    assert second.run is not None
+    assert first.run.metrics == second.run.metrics
+    assert first.result["metrics"] == dict(first.run.metrics)
+    assert first.run.metrics["periods"] == len(periods) - HOLDOUT
+    assert read_artifact(artifacts, second.artifacts[2]) != periods
+
+
+class _Queue:
+    """Hands out one job; its store refuses every run, as insert_run does unregistered."""
+
+    def __init__(self, job: Job) -> None:
+        self.pending = [job]
+        self.failed: dict[str, str] = {}
+
+    def claim(self, worker: str, lease: Any) -> Job | None:  # noqa: ANN401
+        return self.pending.pop() if self.pending else None
+
+    def complete(self, job: Job, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        raise HoldoutNotRegisteredError("Experiment x must exist with holdout_periods set.")
+
+    def fail(self, job: Job, worker: str, error: str, run: RunRecord | None = None) -> None:
+        if run is not None:
+            raise HoldoutNotRegisteredError("Experiment x must exist with holdout_periods set.")
+
+        self.failed[job.kind] = error
+
+
+@pytest.mark.parametrize("kind", ["completes", "fails_as_a_trial"])
+def test_a_refusal_at_record_time_fails_the_job_and_not_the_worker(kind: str) -> None:
+    # Were it to escape run_once, the worker would exit, restart, and run the
+    # job again until 'Abandoned after 3 attempts' hid the reason.
+    def completes(payload: Mapping[str, Any]) -> JobOutcome:
+        return JobOutcome({})
+
+    def fails_as_a_trial(payload: Mapping[str, Any]) -> JobOutcome:
+        raise TrialFailedError(ZeroDivisionError("planted"), _backtest_run())
+
+    queue = _Queue(Job(uuid.uuid4(), "backtest", {}, 1))
+    handler = completes if kind == "completes" else fails_as_a_trial
+
+    assert Worker(queue, {"backtest": handler}, "w1").run_once() is True
+    assert "holdout_periods" in queue.failed["backtest"]
+
+
+def test_the_worker_fails_a_backtest_of_an_unregistered_experiment_with_the_reason(
+    tmp_path: Path,
+) -> None:
+    datasets = tmp_path / "datasets"
+    _write(datasets)
+    queue = _Queue(Job(uuid.uuid4(), "backtest", _payload(), 1))
+    handler = backtest_handler(datasets, tmp_path / "artifacts", lambda _: None, ENGINES)
+
+    assert Worker(queue, {"backtest": handler}, "w1").run_once() is True
+    assert queue.failed["backtest"].startswith("Rejected: Experiment 'backtest/")
 
 
 def test_a_job_that_fails_after_its_payload_is_accepted_is_a_failed_trial(tmp_path: Path) -> None:
@@ -357,6 +458,16 @@ def test_a_backtest_run_is_refused_without_a_pre_registered_experiment(
 
 
 @needs_database
+def test_the_worker_reads_the_holdout_it_checks_from_u9(schema: str) -> None:
+    with psycopg.connect(DATABASE_URL) as connection:
+        _experiment(connection, schema, 8)
+        store = RunStore(connection, schema)
+
+        assert store.holdout_periods(EXPERIMENT) == 8
+        assert store.holdout_periods("backtest/c0ffee0123456789/fixed_targets") is None
+
+
+@needs_database
 def test_a_completed_backtest_job_records_its_run_and_artifact_rows_together(
     schema: str, tmp_path: Path
 ) -> None:
@@ -399,7 +510,7 @@ def test_the_backend_s_backtest_payload_is_accepted_by_the_worker(tmp_path: Path
     datasets = tmp_path / "datasets"
     _write(datasets)
 
-    outcome = backtest_handler(datasets, tmp_path / "artifacts", ENGINES)(payload)
+    outcome = backtest_handler(datasets, tmp_path / "artifacts", _holdouts, ENGINES)(payload)
 
     assert outcome.run is not None
     assert (outcome.run.strategy, outcome.run.experiment) == ("backtest", EXPERIMENT)

@@ -87,7 +87,8 @@ def main() -> int:
             ) as connection:
                 _log.info("Worker %s connected as %s.", name, settings.username)
                 backoff = 1.0
-                handlers = default_handlers(Path(root), RunStore(connection), artifacts)
+                store = RunStore(connection)
+                handlers = default_handlers(Path(root), store, artifacts, store.holdout_periods)
                 Worker(PostgresJobQueue(connection), handlers, name).run_forever(stop, poll)
         except psycopg.OperationalError as error:
             _log.warning("Database unavailable (%s); retrying in %.0fs.", error, backoff)
