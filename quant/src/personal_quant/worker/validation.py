@@ -602,7 +602,12 @@ def _perturbs(base: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     if not isinstance(costs, Mapping) or not isinstance(changed, Mapping):
         return False
 
-    if without(base, "costs") != without(other, "costs") or set(costs) != set(_COSTS):
+    # A resubmitted duplicate of a zero-cost winner is x 0.5 and x 2 of it: not a change.
+    if (
+        without(base, "costs") != without(other, "costs")
+        or set(costs) != set(_COSTS)
+        or dict(changed) == dict(costs)
+    ):
         return False
 
     return any(all(changed.get(c) == costs[c] * factor for c in _COSTS) for factor in (0.5, 2.0))
