@@ -7,7 +7,10 @@ the store can move between machines (the DB hand-over carries the root as
 ``artifacts.tgz``) and a reader can prove a file is the one recorded.
 
 Each file is written to a temporary name and renamed into place, so a crash
-leaves no half-written file behind a recorded row. Numbers are written as
+leaves no half-written file behind a recorded row. The files are written before
+the run's transaction, so a rollback (a lost lease, a DB error) leaves
+``runs/<run_id>/`` orphaned with no row: harmless, as nothing reads a folder
+without its row, and removable. Numbers are written as
 decimal strings, never binary floats, except the per-period returns, which are
 floats already.
 """

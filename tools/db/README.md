@@ -80,6 +80,11 @@ Otherwise it exits 1 and leaves the token alone.
 
 To take a snapshot without handing over, run `export-db.ps1 -Role <role> -Store <store> -Note s1`.
 
+`-SkipDatasets` also skips `artifacts.tgz`. A restore of a folder without it keeps this machine's
+artifact volume and only warns, so `research.run_artifacts` rows can point at stale or missing
+files. A reader's SHA-256 check refuses them; do not skip both volumes on a hand-over that
+carries new backtest runs.
+
 ## What the inventory proves
 
 `inventory.txt` holds three things:
