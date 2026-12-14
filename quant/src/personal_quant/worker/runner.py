@@ -18,7 +18,7 @@ import threading
 from collections.abc import Mapping
 from datetime import timedelta
 
-from personal_quant.research.experiments import RunRecord
+from personal_quant.research.experiments import HoldoutNotRegisteredError, RunRecord
 from personal_quant.worker.handlers import Handler, JobRejectedError, TrialFailedError
 from personal_quant.worker.queue import Job, JobQueue, LeaseLostError
 
@@ -115,9 +115,13 @@ class Worker:
             return
 
         try:
-            self._queue.complete(job, self._name, outcome.result, outcome.run)
+            self._queue.complete(job, self._name, outcome.result, outcome.run, outcome.artifacts)
         except LeaseLostError:
             _log.warning("Job %s finished after its lease was lost; result discarded.", job.id)
+            return
+        except HoldoutNotRegisteredError as refusal:
+            # The store's guard (ADR-040) refused the run: the job fails, not the worker.
+            self._fail(job, f"Rejected: {refusal}")
             return
 
         _log.info("Job %s succeeded.", job.id)
@@ -127,6 +131,10 @@ class Worker:
             self._queue.fail(job, self._name, error[:_MAX_ERROR_LENGTH], run)
         except LeaseLostError:
             _log.warning("Job %s failed after its lease was lost; error discarded.", job.id)
+            return
+        except HoldoutNotRegisteredError as refusal:
+            # A failed trial of an unregistered experiment cannot be recorded; the job still fails.
+            self._fail(job, f"{error} The failed trial was not recorded: {refusal}")
             return
 
         _log.info("Job %s failed: %s", job.id, error)

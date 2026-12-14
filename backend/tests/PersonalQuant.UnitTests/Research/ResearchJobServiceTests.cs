@@ -8,7 +8,7 @@ namespace PersonalQuant.UnitTests.Research;
 /// <summary>
 /// Verifies what is queued for the quant worker, and what is refused before it gets there.
 /// </summary>
-public sealed class ResearchJobServiceTests
+public sealed partial class ResearchJobServiceTests
 {
     private const string DatasetId = "3856e4ce77841c1a";
 

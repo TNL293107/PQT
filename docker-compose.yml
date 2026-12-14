@@ -205,11 +205,18 @@ services:
       # come up without it.
       RESEARCH_DB_PASSWORD: ${RESEARCH_DB_PASSWORD:-}
       PQT_DATASET_ROOT: /app/datasets
+      # Backtest artifacts (equity, trades, period returns). Unset, backtest
+      # jobs are refused; every other kind runs.
+      PQT_ARTIFACT_ROOT: /app/artifacts
       WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-5}
     volumes:
       # The backend's exports, read-only: the worker verifies and reads them,
       # and a research process must not be able to alter a dataset version.
       - dataset-data:/app/datasets:ro
+      # Writable: the worker writes each run's artifacts here, and
+      # research.run_artifacts names them by path and SHA-256. tools/db
+      # carries it with the dump as artifacts.tgz.
+      - artifact-data:/app/artifacts
 
   # ---------------------------------------------------------------------------
   # Frontend — React terminal, compiled and served by nginx.
@@ -235,3 +242,6 @@ volumes:
   # Exported research datasets. Copy one out with:
   #   docker compose cp backend:/app/datasets/<id>/v1 ./exported
   dataset-data:
+
+  # Backtest artifacts the quant worker writes (ADR-039 rule 10).
+  artifact-data:

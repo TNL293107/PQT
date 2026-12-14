@@ -1213,6 +1213,10 @@ namespace PersonalQuant.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at_utc");
 
+                    b.Property<int?>("HoldoutPeriods")
+                        .HasColumnType("integer")
+                        .HasColumnName("holdout_periods");
+
                     b.Property<string>("Hypothesis")
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)")
@@ -1223,6 +1227,10 @@ namespace PersonalQuant.Infrastructure.Persistence.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
                         .HasColumnName("name");
+
+                    b.Property<string>("PreRegisteredParameters")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("pre_registered_params");
 
                     b.HasKey("Id")
                         .HasName("pk_experiments");
