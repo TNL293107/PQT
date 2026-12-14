@@ -88,7 +88,7 @@ Since then, point-in-time fundamentals (Phase 6) and a factor research platform
 transforms, a queued factor-evaluation job, probability calibration and
 expected value, all recorded as counted, reproducible trials.
 
-**What does not exist.** News, screening, a backtester (in progress), portfolio,
+**What does not exist.** News, screening, a backtester (built; no real-data run yet), portfolio,
 risk, orders, broker integration, AI. Two qualifications matter more than the
 list. Real data is narrow: daily CafeF bars for the VN30 names, VN30 membership
 from August 2024, and the entitlements found so far — history before a name's
@@ -107,7 +107,7 @@ limits and costs ([ADR-039](docs/architecture/decisions/ADR-039-backtester-seman
 Sprint 13 adds walk-forward, out-of-sample, perturbation, regimes, the
 Deflated Sharpe Ratio and PBO, each proven first on synthetic overfit and genuine
 controls ([ADR-040](docs/architecture/decisions/ADR-040-research-validation.md)).
-Both run as queued, recorded, reproducible jobs. **The code for both sprints is
+Both run as queued, recorded jobs; a validation is reproduced from its record, a backtest by resubmitting it. **The code for both sprints is
 merged (2026-12-14).** Next: the first real backtest on the price features, on the
 machine that holds the database, and the Phase 8 report. On about 24 monthly
 rebalances of at most 30 names, every result is exploratory.
@@ -492,7 +492,7 @@ planned.
 | --- | --- | --- | --- |
 | 1 | Data foundation | 0–4 | COMPLETE * |
 | — | **Research foundation** | **U1–U10** | **COMPLETE** |
-| 2 | Quant platform | 5–12 | IN PROGRESS — Phase 5 complete |
+| 2 | Quant platform | 5–12 | IN PROGRESS — Phases 5–7 complete |
 | 3 | Trading system | 13–16 | PLANNED |
 | 4 | Engineered system | 17–20 | PLANNED |
 
