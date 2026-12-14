@@ -37,7 +37,7 @@ ADVANCED QUANT RESEARCH
  1. Prediction Market Mispricing   RESEARCH ONLY  (Phase 12)
  2. Information Diffusion          PLANNED        (Phase 12)
  3. Implied Risk-Neutral Distrib.  BLOCKED        (Phase 12)
- 4. Backtest Overfitting — core    PLANNED        (Phase 8)
+ 4. Backtest Overfitting — core    BUILT          (Phase 8)
     Advanced multiple-testing      PLANNED        (Phase 12)
 --------------------------------------------------
 Qlib:          RESEARCH-ONLY / OPTIONAL / ADAPTER
@@ -735,7 +735,7 @@ created for them, and no ownership is duplicated across Phases 7, 8, 11 or 12.
 | Prediction Market Mispricing | **Phase 12** | `RESEARCH ONLY` | Calibration and expected-value substrate (Phase 7); a legally usable, sufficiently liquid market |
 | Information Diffusion | **Phase 12** | `PLANNED` | U1 announcement time · Phase 8 event-study framework · Phase 11 news and event corpus · entity-to-instrument mapping |
 | Implied Risk-Neutral Distribution (Breeden–Litzenberger) | **Phase 12** | `BLOCKED` | Options instrument and quote/surface model; adequate options, strike and quote data |
-| Backtest Overfitting Detection — **core** | **Phase 8** | `PLANNED` | U1 · U2 · U9 `trial_count` · Phase 7 |
+| Backtest Overfitting Detection — **core** | **Phase 8** | `BUILT` (2026-12-14) | U1 · U2 · U9 `trial_count` · Phase 7 |
 | Advanced multiple-testing (Reality Check, SPA, large-scale CSCV) | **Phase 12** | `PLANNED` | Phase 8 plus a genuine strategy library |
 
 Rationale and prerequisites in

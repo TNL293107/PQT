@@ -23,9 +23,9 @@ Phase 9–20                    PLANNED
 |              |                                                              |
 | ------------ | ------------------------------------------------------------ |
 | **Complete** | Phases 0–7, and the Research Foundation Upgrade (U1–U10)      |
-| **Current**  | Sprint 12 — Phase 8, the event-driven backtester ([sprint plan](docs/roadmap/sprint-12-13-plan.md)) |
+| **Current**  | Phase 8 — sprints 12 and 13 code complete; the first real backtest and the Phase 8 report are next ([sprint plan](docs/roadmap/sprint-12-13-plan.md)) |
 | **Runs**     | `docker compose up --build` — four services, health-gated     |
-| **Tests**    | 1,459 unit, 214 integration, 318 React, 495 Python (13 Qlib skipped) (2026-11-29, [Phase 7 definition of done](docs/roadmap/phase-7-definition-of-done.md)) |
+| **Tests**    | 1,537 unit, 215 integration, 318 React, 740 Python (14 skipped) (2026-12-14, CI on `develop`) |
 | **Licence**  | Proprietary. Public to read, not to reuse.                    |
 
 **The caveat that mattered, and where it now stands.** Phases 2–4 were built,
@@ -103,10 +103,14 @@ until authentication arrives in Phase 19.
 **Phase 8 — backtesting and research validation, opened 2026-12-08**
 ([plan](docs/roadmap/sprint-12-13-plan.md)). Sprint 12 builds an event-driven
 backtester under Vietnamese market rules: next-open fills, T+2, lots, locked
-limits and costs. Its rules go in
-ADR-039, which is under review. Sprint 13 adds walk-forward, out-of-sample, perturbation, the
-Deflated Sharpe Ratio and PBO, each proven first on a synthetic overfit control.
-On about 24 monthly rebalances of at most 30 names, every result is exploratory.
+limits and costs ([ADR-039](docs/architecture/decisions/ADR-039-backtester-semantics.md)).
+Sprint 13 adds walk-forward, out-of-sample, perturbation, regimes, the
+Deflated Sharpe Ratio and PBO, each proven first on synthetic overfit and genuine
+controls ([ADR-040](docs/architecture/decisions/ADR-040-research-validation.md)).
+Both run as queued, recorded, reproducible jobs. **The code for both sprints is
+merged (2026-12-14).** Next: the first real backtest on the price features, on the
+machine that holds the database, and the Phase 8 report. On about 24 monthly
+rebalances of at most 30 names, every result is exploratory.
 
 **Phase 7 — factor research platform, complete**, declared by the operator on
 8 December 2026 against its [definition of done](docs/roadmap/phase-7-definition-of-done.md).
@@ -543,7 +547,7 @@ prerequisites.
 | Prediction Market Mispricing | Phase 12 | `RESEARCH ONLY` — no legal, liquid Vietnamese market exists |
 | Information Diffusion | Phase 12 | `PLANNED` — unblocked by U1's announcement time |
 | Implied Risk-Neutral Distribution (Breeden–Litzenberger) | Phase 12 | `BLOCKED` — Vietnam has no listed equity options |
-| Backtest Overfitting Detection — core | Phase 8 | `PLANNED` — needs U9's trial count |
+| Backtest Overfitting Detection — core | Phase 8 | `BUILT` — DSR and PBO jobs merged; the real-data report is next |
 | Advanced multiple-testing (Reality Check, SPA) | Phase 12 | `PLANNED` |
 
 Rationale in [docs/architecture/advanced-research.md](docs/architecture/advanced-research.md).
