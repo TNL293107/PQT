@@ -298,12 +298,12 @@ public sealed class ResearchCommandsTests
         var code = await harness.RunAsync(
             "research", "experiment", "register",
             "--name", "backtest/c0ffee0123456789/top_quantile",
-            "--holdout", "8",
-            "--params", """{"holdout":8,"regime_lookback":60}""");
+            "--holdout", "6",
+            "--params", """{"regime_lookback":60}""");
 
         Assert.Equal(ExitCode.Ok, code);
         Assert.Equal(
-            ("backtest/c0ffee0123456789/top_quantile", 8, """{"holdout":8,"regime_lookback":60}"""),
+            ("backtest/c0ffee0123456789/top_quantile", 6, """{"regime_lookback":60}"""),
             harness.Jobs.LastRegistration);
         Assert.Contains("pre-registered", harness.Result, StringComparison.Ordinal);
     }

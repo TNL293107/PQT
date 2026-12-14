@@ -158,6 +158,14 @@ def backtest_handler(
             failed = _failed_run(expected, strategy, labelled, payload, started)
             raise TrialFailedError(error, failed) from error
 
+        if len(result.period_returns) <= holdout:
+            # Nothing is written: a run with no in-sample period has no metric to surface.
+            raise JobRejectedError(
+                f"The backtest has {len(result.period_returns)} period(s), no more than the "
+                f"{holdout}-period holdout, so no in-sample period is left (ADR-040). Use a "
+                "longer dataset."
+            )
+
         run = replace(
             result.run,
             parameters={**result.run.parameters, "quantiles": quantiles},
@@ -192,9 +200,9 @@ def _targets(
 def _in_sample_metrics(result: BacktestResult, capital: Decimal, holdout: int) -> dict[str, float]:
     # The engine's metrics over the periods before the holdout. Periods run open
     # to open, so a fill at the holdout's first open belongs to the holdout.
-    count = max(len(result.period_returns) - holdout, 0)
+    count = len(result.period_returns) - holdout  # at least 1: the handler checked
     growth = math.prod(1 + period.value for period in result.period_returns[:count])
-    cutoff = result.period_returns[count].start if count < len(result.period_returns) else date.max
+    cutoff = result.period_returns[count].start
     trades = sum(1 for t in result.trades if t.filled_quantity > 0 and t.session < cutoff)
 
     return {

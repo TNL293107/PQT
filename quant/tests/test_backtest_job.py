@@ -8,6 +8,7 @@ schema from ``fixtures/research_schema.sql`` in a throwaway schema, as
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import uuid
@@ -251,6 +252,92 @@ def test_the_surfaced_metrics_cover_the_in_sample_periods_only(tmp_path: Path) -
     assert first.result["metrics"] == dict(first.run.metrics)
     assert first.run.metrics["periods"] == len(periods) - HOLDOUT
     assert read_artifact(artifacts, second.artifacts[2]) != periods
+
+
+def test_the_in_sample_metrics_compound_the_in_sample_period_returns(tmp_path: Path) -> None:
+    outcome, root = _run(tmp_path)
+    assert outcome.run is not None
+    periods = read_artifact(root, outcome.artifacts[2])
+    growth = math.prod(1 + p["value"] for p in periods[:-HOLDOUT])
+    total_return, final_equity = (
+        outcome.run.metrics["total_return"],
+        outcome.run.metrics["final_equity"],
+    )
+    assert total_return is not None
+
+    assert growth != 1
+    assert total_return == pytest.approx(growth - 1, rel=1e-12)
+    assert final_equity == pytest.approx(100_000_000 * growth, rel=1e-12)
+    assert final_equity == pytest.approx(100_000_000 * (1 + total_return), rel=1e-12)
+
+
+def test_a_fill_at_the_holdout_s_first_open_is_not_an_in_sample_trade(tmp_path: Path) -> None:
+    # Rates reversed after session 12: the top quantile changes, and fills land
+    # both before the holdout and exactly on its first session (the period's
+    # start), which belongs to the holdout.
+    datasets, artifacts = tmp_path / "datasets", tmp_path / "artifacts"
+    _write(datasets, later=dict(zip(RATES, reversed(RATES.values()), strict=True)), cut=12)
+    outcome = backtest_handler(datasets, artifacts, _holdouts, ENGINES)(_payload())
+    assert outcome.run is not None
+    start = read_artifact(artifacts, outcome.artifacts[2])[-HOLDOUT]["start"]
+    filled = [
+        t["session"]
+        for t in read_artifact(artifacts, outcome.artifacts[1])
+        if Decimal(t["filled_quantity"]) > 0
+    ]
+
+    assert start in filled
+    assert any(session < start for session in filled)
+    assert outcome.run.metrics["trades"] == sum(session < start for session in filled)
+
+
+@pytest.mark.parametrize("holdout", [8, 9], ids=["equal", "longer"])
+def test_a_backtest_with_no_period_before_its_holdout_is_rejected(
+    tmp_path: Path, holdout: int
+) -> None:
+    # The dataset gives 8 periods: a holdout of 8 or more leaves no in-sample.
+    datasets, artifacts = tmp_path / "datasets", tmp_path / "artifacts"
+    _write(datasets)
+
+    with pytest.raises(JobRejectedError, match="no in-sample period"):
+        backtest_handler(datasets, artifacts, lambda _: holdout, ENGINES)(_payload())
+
+    assert not artifacts.exists()
+
+
+def test_the_worker_reads_holdouts_through_its_run_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without this wiring every production backtest would be refused.
+    from personal_quant.worker import __main__ as entry
+
+    class _Connection:
+        def __enter__(self) -> _Connection:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    class _Wired(Exception):  # noqa: N818 - a sentinel, not an error
+        pass
+
+    wired: list[Any] = []
+
+    def capture(root: Path, runs: RunStore, artifacts: Path | None, holdouts: Any) -> None:  # noqa: ANN401
+        wired.append((runs, holdouts))
+        raise _Wired
+
+    monkeypatch.setenv("RESEARCH_DB_PASSWORD", "invented")
+    monkeypatch.setenv("PQT_DATASET_ROOT", str(tmp_path))
+    monkeypatch.setattr("signal.signal", lambda *args: None)
+    monkeypatch.setattr("psycopg.connect", lambda **kwargs: _Connection())
+    monkeypatch.setattr(entry, "default_handlers", capture)
+
+    with pytest.raises(_Wired):
+        entry.main()
+
+    [(runs, holdouts)] = wired
+    assert holdouts == runs.holdout_periods
 
 
 class _Queue:
