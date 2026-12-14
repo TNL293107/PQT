@@ -46,6 +46,7 @@ from personal_quant.worker.handlers import (
 )
 from personal_quant.worker.queue import Job, PostgresJobQueue
 from personal_quant.worker.runner import Worker
+from personal_quant.worker.validation import PostgresTrials, TrialReader
 from synthetic import SyntheticBar, SyntheticDataset, weekdays, write_dataset
 
 SESSIONS = weekdays(date(2027, 3, 1), 30)
@@ -353,8 +354,14 @@ def test_the_worker_reads_holdouts_through_its_run_store(
 
     wired: list[Any] = []
 
-    def capture(root: Path, runs: RunStore, artifacts: Path | None, holdouts: Any) -> None:  # noqa: ANN401
-        wired.append((runs, holdouts))
+    def capture(
+        root: Path,
+        runs: RunStore,
+        artifacts: Path | None,
+        holdouts: Callable[[str], int | None] | None,
+        trials: TrialReader | None,
+    ) -> None:
+        wired.append((runs, holdouts, trials))
         raise _Wired
 
     monkeypatch.setenv("RESEARCH_DB_PASSWORD", "invented")
@@ -366,8 +373,9 @@ def test_the_worker_reads_holdouts_through_its_run_store(
     with pytest.raises(_Wired):
         entry.main()
 
-    [(runs, holdouts)] = wired
+    [(runs, holdouts, trials)] = wired
     assert holdouts == runs.holdout_periods
+    assert isinstance(trials, PostgresTrials)  # without it every validation is refused
 
 
 class _Queue:

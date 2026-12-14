@@ -57,6 +57,8 @@ internal static class Usage
         output.WriteLine("                      --participation F --capital VND --buy-fee F --sell-fee F --sell-tax F");
         output.WriteLine("                      --spread F --slippage F [--version N] [--quantiles 5]  (ADR-039, ADR-040)");
         output.WriteLine("                      [--exclude TICKER,...]  (drop-one-name perturbation)");
+        output.WriteLine("  pqt research submit validation --experiment NAME");
+        output.WriteLine("                      --method oos|walk_forward|perturbation|regime|dsr|pbo  (ADR-040)");
         output.WriteLine("  pqt research list [--limit 20]");
         output.WriteLine("  pqt research show <JOB-ID>");
         output.WriteLine("  pqt research runs [--experiment NAME] [--limit 20]");

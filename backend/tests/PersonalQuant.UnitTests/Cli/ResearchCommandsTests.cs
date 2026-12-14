@@ -337,6 +337,42 @@ public sealed class ResearchCommandsTests
         Assert.Equal(ExitCode.Refused, code);
     }
 
+    [Fact]
+    public async Task A_validation_submission_reaches_the_service_with_what_was_typed()
+    {
+        var harness = new Harness();
+
+        var code = await harness.RunAsync(
+            "research", "submit", "validation", "--experiment", "backtest/c0ffee0123456789/top_quantile", "--method", "pbo");
+
+        Assert.Equal(ExitCode.Ok, code);
+        Assert.Equal(new ValidationRequest("backtest/c0ffee0123456789/top_quantile", "pbo"), harness.Jobs.LastValidation);
+        Assert.Contains("validation/backtest/c0ffee0123456789/top_quantile", harness.Result, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("research", "submit", "validation", "--method", "pbo")]
+    [InlineData("research", "submit", "validation", "--experiment", "x")]
+    [InlineData("research", "submit", "validation", "--experiment", "x", "--method", "pbo", "--holdout", "8")]
+    public async Task A_validation_missing_an_option_is_a_usage_error(params string[] args)
+    {
+        var harness = new Harness();
+
+        Assert.Equal(ExitCode.Usage, await harness.RunAsync(args));
+        Assert.Null(harness.Jobs.LastValidation);
+    }
+
+    [Fact]
+    public async Task A_validation_the_service_refuses_is_reported_as_refused()
+    {
+        var harness = new Harness();
+        harness.Jobs.RefuseWith("not pre-registered");
+
+        Assert.Equal(
+            ExitCode.Refused,
+            await harness.RunAsync("research", "submit", "validation", "--experiment", "x", "--method", "oos"));
+    }
+
     [Theory]
     // No --feature.
     [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--transform", "raw", "--participation", "0.1", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007")]
@@ -407,6 +443,8 @@ public sealed class ResearchCommandsTests
 
         public BacktestRequest? LastBacktest { get; private set; }
 
+        public ValidationRequest? LastValidation { get; private set; }
+
         public Guid? LastReproduction { get; private set; }
 
         public (string Name, int Holdout, string Parameters)? LastRegistration { get; private set; }
@@ -471,6 +509,18 @@ public sealed class ResearchCommandsTests
                 _refusal is { } reason
                     ? new ExperimentRegistration(null, reason)
                     : new ExperimentRegistration(Experiment.Define(name, null, Now), null));
+        }
+
+        public Task<ResearchJobSubmission> SubmitValidationAsync(
+            ValidationRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            LastValidation = request;
+
+            return Task.FromResult(
+                _refusal is { } reason
+                    ? new ResearchJobSubmission(null, reason)
+                    : new ResearchJobSubmission(ResearchJob.Submit("validation", "{}", Now), null));
         }
 
         public Task<ResearchJobSubmission> SubmitCalibrationAsync(
