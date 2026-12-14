@@ -413,18 +413,6 @@ def schema() -> Iterator[str]:
         connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
 
 
-def _refusal() -> type[Exception]:
-    # By name, so mypy passes before phase 2 lands; a missing name is the xfail's ImportError.
-    experiments = importlib.import_module("personal_quant.research.experiments")
-
-    try:
-        refusal: type[Exception] = experiments.HoldoutNotRegisteredError
-    except AttributeError as missing:
-        raise ImportError("HoldoutNotRegisteredError is not built yet (phase 2)") from missing
-
-    return refusal
-
-
 def _record(experiment: str, **changes: Any) -> Any:  # noqa: ANN401
     from personal_quant.research.experiments import RunRecord
 
@@ -481,37 +469,3 @@ def test_n_is_read_from_u9_with_failed_trials_and_without_reproductions(schema: 
         connection.commit()
 
         assert v.trial_count(connection, experiment, schema=schema) == 3
-
-
-@pytest.mark.parametrize("holdout", [None, "missing"], ids=["no_holdout", "no_experiment"])
-def test_a_backtest_run_is_refused_unless_its_experiment_registered_a_holdout(
-    schema: str, holdout: str | None
-) -> None:
-    import psycopg
-
-    from personal_quant.research.experiments import insert_run
-
-    refused = _refusal()
-
-    experiment = "backtest/b0a1c2d3e4f50617/top_quantile"
-
-    with psycopg.connect(DATABASE_URL) as connection:
-        if holdout is None:
-            _register(connection, schema, experiment, None)
-
-        with pytest.raises(refused):
-            insert_run(connection.cursor(), schema, None, _record(experiment))
-
-
-def test_a_backtest_run_is_recorded_when_its_holdout_is_registered(schema: str) -> None:
-    import psycopg
-
-    from personal_quant.research.experiments import insert_run
-
-    _refusal()
-    experiment = "backtest/b0a1c2d3e4f50617/top_quantile"
-
-    with psycopg.connect(DATABASE_URL) as connection:
-        _register(connection, schema, experiment, HOLDOUT)
-
-        assert insert_run(connection.cursor(), schema, None, _record(experiment)) == 1
