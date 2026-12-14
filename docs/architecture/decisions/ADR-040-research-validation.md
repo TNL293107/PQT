@@ -205,6 +205,10 @@ The Lead's rulings on the gaps found while building the `validation` queue job
   parameters. A value that is not a whole number in range is refused. PBO's S is fixed at 4.
 - **Whose returns.** The regime split and the perturbation check are of the in-sample winner: the
   best in-sample Sharpe over every succeeded trial, perturbations included, as in method 1.
+- **The index's members.** A session's return is averaged over the instruments that are members
+  on that session, the one whose return is measured, and have a close on it and the session
+  before. So a joiner's return into its first member session counts, and a leaver's return into
+  the session after its last does not.
 - **The regime's session.** A trial's period starts at its first fill's open. Its regime is read at
   the close of the session before, the rebalance session t, so nothing inside the period is used.
 - **Perturbations, from the run parameters.** A trial is a perturbation of the winner when its
@@ -212,7 +216,8 @@ The Lead's rulings on the gaps found while building the `validation` queue job
   cost is the winner's × 0.5, or every cost is × 2, or its `exclude` holds the winner's exclusions
   and exactly one ticker more (drop one name). The `targets_hash` follows the change. A winner
   with no perturbation trial is refused. A trial recorded before `exclude` existed excluded
-  nothing.
+  nothing. A trial with the winner's own parameters (a resubmission) is never its perturbation,
+  even when every cost is 0, so that Ã— 0.5 and Ã— 2 leave it unchanged.
 - **One build, one calendar.** Trials that read more than one dataset build, or whose periods do
   not start on the same sessions, are refused for every method: a validation compares trials
   period by period.

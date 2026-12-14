@@ -32,7 +32,13 @@ from personal_quant import validation as v
 from personal_quant.backtesting.artifacts import StoredArtifact, insert_artifacts
 from personal_quant.research.datasets import LocalDatasetProvider
 from personal_quant.research.experiments import RecordedRun, RunRecord, RunStore, insert_run
-from personal_quant.worker.handlers import JobOutcome, JobRejectedError, reproduce_run_handler
+from personal_quant.worker.handlers import (
+    REPRODUCE_RUN,
+    JobOutcome,
+    JobRejectedError,
+    default_handlers,
+    reproduce_run_handler,
+)
 from personal_quant.worker.queue import Job, PostgresJobQueue
 from personal_quant.worker.validation import (
     VALIDATION,
@@ -259,6 +265,9 @@ def test_a_validation_is_a_run_of_its_own_experiment_naming_its_inputs(tmp_path:
         ({"experiment": EXPERIMENT, "method": "sharpe"}, "not a method"),
         ({"experiment": "Not An Experiment", "method": "oos"}, "not an experiment"),
         ({"experiment": "backtest/" + "x" * 115, "method": "oos"}, "not an experiment"),
+        # validation/ + 117 characters is 128, the most a name may have; 118 is one over.
+        ({"experiment": "backtest/" + "x" * 108, "method": "oos"}, "No experiment"),
+        ({"experiment": "backtest/" + "x" * 109, "method": "oos"}, "not an experiment"),
         ({"experiment": "backtest/unknown/top_quantile", "method": "oos"}, "No experiment"),
     ],
 )
@@ -309,6 +318,18 @@ def test_trials_of_two_dataset_builds_are_refused(tmp_path: Path) -> None:
 def test_trials_over_different_periods_are_refused(tmp_path: Path) -> None:
     series = _noise(11)
     store = _Store(tmp_path, [*series[:-1], series[-1][:-1]])
+
+    with pytest.raises(JobRejectedError, match="periods are not the first trial's"):
+        _validate(tmp_path, store, "pbo")
+
+
+def test_trials_over_the_same_number_of_periods_from_other_sessions_are_refused(
+    tmp_path: Path,
+) -> None:
+    store = _Store(tmp_path, _noise(26))
+    last = store.held[-1]
+    sha = _write(tmp_path, last.run_id, _noise(26)[-1], SESSIONS[21::5][:T])
+    store.held[-1] = replace(last, returns=replace(_artifact(last), sha256=sha))
 
     with pytest.raises(JobRejectedError, match="periods are not the first trial's"):
         _validate(tmp_path, store, "pbo")
@@ -365,6 +386,8 @@ def test_perturbations_are_the_quantile_and_cost_neighbours_of_the_winner(tmp_pa
         {**BASE, "quantiles": 4, "targets_hash": "t4", "participation": 0.2},  # two changes
         {**BASE, "costs": {**_costs(0.5), "sell_tax": 0.001}},  # not every cost
         {**BASE, "participation": 0.05},  # not a perturbation ADR-040 defines
+        {**BASE, "costs": _costs(0.5), "participation": 0.2},  # a cost and another change
+        {**BASE, "targets_hash": "t5b"},  # quantiles differ by 0
     ]
     store = _perturbation_store(tmp_path, [*neighbours, *strangers])
 
@@ -411,6 +434,39 @@ def test_dropping_one_name_is_counted_from_the_winner_s_own_exclusions(tmp_path:
     assert _validate(tmp_path, store, "perturbation").result["perturbation_trials"] == [2]
 
 
+def test_the_perturbations_are_the_in_sample_winner_s_whatever_its_position(
+    tmp_path: Path,
+) -> None:
+    # The winner is the last trial; the first is its quantile neighbour, and the
+    # second is nobody's.
+    rng = random.Random(27)  # noqa: S311
+    series = [[rng.gauss(0, 0.04) for _ in range(T)] for _ in range(2)]
+    series.append([0.03 + rng.gauss(0, 0.01) for _ in range(T)])
+    params = [
+        {**BASE, "quantiles": 6, "targets_hash": "t6"},
+        {**BASE, "participation": 0.05},
+        BASE,
+    ]
+    store = _Store(tmp_path, series, params=params)
+
+    outcome = _validate(tmp_path, store, "perturbation")
+
+    assert outcome.result["metrics"]["winner_trial_index"] == 3.0
+    assert outcome.result["perturbation_trials"] == [1]
+
+
+def test_a_resubmitted_duplicate_of_a_zero_cost_winner_is_not_its_perturbation(
+    tmp_path: Path,
+) -> None:
+    # x 0.5 and x 2 of zero are zero: without the check the duplicate would count.
+    frictionless = {**BASE, "costs": dict.fromkeys(COSTS, 0.0)}
+    store = _perturbation_store(tmp_path, [frictionless])
+    store.held[0] = replace(store.held[0], parameters=frictionless)
+
+    with pytest.raises(JobRejectedError, match="no perturbation trial"):
+        _validate(tmp_path, store, "perturbation")
+
+
 def test_a_winner_without_a_perturbation_is_refused(tmp_path: Path) -> None:
     store = _perturbation_store(tmp_path, [{**BASE, "participation": 0.05}])
 
@@ -436,7 +492,15 @@ def _bars(shock_after: int | None = None) -> list[SyntheticBar]:
                 price *= 1 + rng.gauss(0.0, 0.02)
 
             close = price * (3 if shock_after is not None and index > shock_after else 1)
-            bars.append(SyntheticBar(name, session, Decimal(str(round(close, -1)))))
+            # The open differs from the close, so an index read from the open is caught.
+            bars.append(
+                SyntheticBar(
+                    name,
+                    session,
+                    Decimal(str(round(close, -1))),
+                    open=Decimal(str(round(close * 0.98, -1))),
+                )
+            )
 
     return bars
 
@@ -478,6 +542,23 @@ def test_the_member_index_compounds_the_members_mean_daily_return(tmp_path: Path
     s0, s1 = SESSIONS[9], SESSIONS[10]
     mean = sum(float(closes[n][s1].close / closes[n][s0].close) - 1 for n in NAMES[:2]) / 2
     assert index[10] == pytest.approx(index[9] * (1 + mean), rel=1e-12)
+
+
+def test_a_joiner_s_return_into_its_first_member_session_counts(tmp_path: Path) -> None:
+    # Ruling: the members are those on the session whose return is measured. ccc
+    # joins at session 50, so its 49 -> 50 return is in the mean; the members of 49
+    # would leave it out.
+    _dataset(tmp_path, _bars())
+    dataset = LocalDatasetProvider(tmp_path).open("c0ffee0123456789", 1)
+    closes = {name: dataset.bars_of(name) for name in NAMES}
+    s0, s1 = SESSIONS[JOINS - 1], SESSIONS[JOINS]
+    assert "ccc" not in dataset.members_on(s0)
+    assert "ccc" in dataset.members_on(s1)
+
+    index = v.member_mean_index(dataset)
+
+    mean = sum(float(closes[n][s1].close / closes[n][s0].close) - 1 for n in NAMES) / 3
+    assert index[JOINS] == pytest.approx(index[JOINS - 1] * (1 + mean), rel=1e-12)
 
 
 def test_the_index_at_a_session_never_reads_a_later_bar(tmp_path: Path) -> None:
@@ -589,6 +670,22 @@ def test_reproduce_run_routes_a_validation_run_and_finds_it_identical(tmp_path: 
     assert outcome.result["identical"] is True
     assert outcome.run is not None
     assert outcome.run.reproduces_run_id == recorded.run_id
+
+
+def test_the_worker_s_reproduce_run_routes_a_validation_run(tmp_path: Path) -> None:
+    # Through default_handlers, as the worker builds them: without the routing,
+    # every validation reproduction in production would be refused.
+    store = _Store(tmp_path, _noise(28))
+    recorded = _recorded(_validate(tmp_path, store, "dsr"))
+
+    class _Runs:
+        def load(self, run_id: uuid.UUID) -> RecordedRun | None:
+            return recorded if run_id == recorded.run_id else None
+
+    handlers = default_handlers(tmp_path, _Runs(), tmp_path, lambda _: HOLDOUT, store)
+    outcome = handlers[REPRODUCE_RUN]({"run_id": str(recorded.run_id)})
+
+    assert outcome.result["identical"] is True
 
 
 @pytest.mark.parametrize("change", ["artifact", "source", "holdout", "fewer_trials"])
@@ -743,3 +840,39 @@ def test_the_backend_s_validation_payload_is_accepted_by_the_worker(tmp_path: Pa
 
     assert outcome.run is not None
     assert outcome.run.experiment == f"validation/{EXPERIMENT}"
+
+
+@needs_database
+def test_trials_are_read_by_trial_index_so_a_tie_goes_to_the_lowest(
+    schema: str, tmp_path: Path
+) -> None:
+    # Trials 1 and 3 have the same returns and the best Sharpe: the winner is trial 1.
+    best, other = _noise(29, trials=2)
+
+    with psycopg.connect(DATABASE_URL) as connection:
+        connection.execute(
+            sql.SQL(
+                "INSERT INTO {} (id, name, created_at_utc, holdout_periods) "
+                "VALUES (%s, %s, now(), %s)"
+            ).format(sql.Identifier(schema, "experiments")),
+            (uuid.uuid4(), EXPERIMENT, HOLDOUT),
+        )
+
+        with connection.cursor() as cursor:
+            for index, values in enumerate((best, other, best)):
+                run = _backtest(parameters={**BASE, "seed": index})
+                sha = _write(tmp_path, run.run_id, values, STARTS)
+                insert_run(cursor, schema, None, run)
+                path = f"runs/{run.run_id}/period_returns.json"
+                insert_artifacts(
+                    cursor, schema, run.run_id, [StoredArtifact("period_returns", path, sha)]
+                )
+
+        connection.commit()
+        trials = PostgresTrials(connection, schema)
+        outcome = validation_handler(tmp_path, tmp_path, trials)(
+            {"experiment": EXPERIMENT, "method": "oos"}
+        )
+
+    assert v.sharpe(best[:-HOLDOUT]) > v.sharpe(other[:-HOLDOUT])
+    assert outcome.result["metrics"]["winner_trial_index"] == 1.0
