@@ -8,9 +8,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # A user of its own: the worker reads datasets and the database, and needs no
-# privilege in the container either.
-RUN useradd --create-home --uid 10001 worker \n    # The artifact volume's mount point, owned by the worker: Docker seeds a new
-    # named volume from it, so the worker can write there without root.
+# privilege in the container either. The artifact volume's mount point is owned
+# by the worker: Docker seeds a new named volume from it, so the worker can write
+# there without root.
+RUN useradd --create-home --uid 10001 worker \
     && mkdir -p /app/artifacts && chown worker:worker /app/artifacts
 
 # The commit the image is built from, recorded on every run (U9). Passed in,
