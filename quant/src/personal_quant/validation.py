@@ -16,6 +16,7 @@ import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from statistics import NormalDist
 from typing import Any
 
@@ -82,12 +83,15 @@ class WalkForward:
 
 @dataclass(frozen=True, slots=True)
 class Perturbation:
-    """The Sharpe across perturbations, and whether the winner's edge collapses."""
+    """The Sharpe and mean across perturbations, and whether the winner's edge collapses."""
 
     minimum: float
     median: float
     maximum: float
     collapses: bool
+    mean_minimum: float
+    mean_median: float
+    mean_maximum: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +114,8 @@ def sharpe(returns: Series) -> float:
         return 0.0
 
     # fsum is exactly rounded, so the same returns in any order give the same
-    # Sharpe: ties between trials are exact, as ADR-040's tie rules need.
+    # Sharpe. Different series with equal Sharpe can still differ in the last
+    # bit; the tie rules compare with _order, which is exact.
     mean = math.fsum(returns) / len(returns)
     variance = math.fsum((r - mean) ** 2 for r in returns) / (len(returns) - 1)
     return 0.0 if variance == 0 else mean / math.sqrt(variance)
@@ -173,17 +178,28 @@ def walk_forward(trials: Sequence[Series], train: int = 8, test: int = 2) -> Wal
 
 
 def perturbation(winner: Series, perturbed: Sequence[Series]) -> Perturbation:
-    """Summarise the perturbations' Sharpe against the winner's (ADR-040 §3).
+    """Summarise the perturbations' Sharpe and mean against the winner (ADR-040 §3).
 
-    The edge collapses when the median Sharpe is at most half the winner's.
+    The edge collapses when the median Sharpe is at most half the winner's, or
+    when the winner's Sharpe is not positive: there is no edge to keep.
     """
     if not perturbed:
         raise ValueError("Perturbation needs at least one perturbed trial.")
 
     ratios = [sharpe(series) for series in perturbed]
+    means = [statistics.fmean(series) for series in perturbed]
     median = statistics.median(ratios)
+    edge = sharpe(winner)
 
-    return Perturbation(min(ratios), median, max(ratios), median <= sharpe(winner) / 2)
+    return Perturbation(
+        min(ratios),
+        median,
+        max(ratios),
+        edge <= 0 or median <= edge / 2,
+        min(means),
+        statistics.median(means),
+        max(means),
+    )
 
 
 def regime_labels(index: Series, starts: Sequence[int], lookback: int = 60) -> list[str | None]:
@@ -260,8 +276,9 @@ def deflated_sharpe(trials: Sequence[Series], trial_count: int) -> Outcome:
         + _EULER_GAMMA * z.inv_cdf(1 - 1 / (trial_count * math.e))
     )
 
-    best = ratios[_winner(trials)]
-    skew, kurtosis = _moments(trials[_winner(trials)])
+    winner = _winner(trials)
+    best = ratios[winner]
+    skew, kurtosis = _moments(trials[winner])
     spread = 1 - skew * best + (kurtosis - 1) / 4 * best**2
 
     if spread <= 0:
@@ -302,9 +319,10 @@ def pbo(trials: Sequence[Series], partitions: int = 4) -> Outcome:
         inside = [row for b in chosen for row in blocks[b]]
         outside = [row for b in range(partitions) if b not in chosen for row in blocks[b]]
         best = _winner([[t[row] for row in inside] for t in trials])
-        scores = [sharpe([t[row] for row in outside]) for t in trials]
-        below = sum(score < scores[best] for score in scores)
-        tied = sum(score == scores[best] for score in scores)
+        out = [[t[row] for row in outside] for t in trials]
+        orders = [_order(series, out[best]) for series in out]
+        below = sum(order < 0 for order in orders)
+        tied = sum(order == 0 for order in orders)
         rank = below + (tied + 1) / 2  # average rank among ties, ascending from 1
 
         # lambda = ln(w / (1 - w)) <= 0 exactly when w <= 1/2.
@@ -342,7 +360,37 @@ def _periods(trials: Sequence[Series]) -> int:
 
 def _winner(trials: Sequence[Series]) -> int:
     # The highest Sharpe; a tie goes to the lowest position (trial_index).
-    return max(range(len(trials)), key=lambda i: (sharpe(trials[i]), -i))
+    best = 0
+
+    for position in range(1, len(trials)):
+        if _order(trials[position], trials[best]) > 0:
+            best = position
+
+    return best
+
+
+def _order(left: Series, right: Series) -> int:
+    # -1, 0 or 1 as left's Sharpe is below, equal to or above right's, exactly:
+    # floats decide unless they are within rounding, then rationals do.
+    a, b = sharpe(left), sharpe(right)
+
+    if not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12):
+        return (a > b) - (a < b)
+
+    x, y = _exact_key(left), _exact_key(right)
+    return (x > y) - (x < y)
+
+
+def _exact_key(returns: Series) -> Fraction:
+    # sign x mean^2 / variance, in rationals: it orders series as their Sharpe does.
+    values = [Fraction(r) for r in returns]
+
+    if len(values) < 2 or min(values) == max(values):
+        return Fraction(0)
+
+    mean = sum(values, Fraction(0)) / len(values)
+    variance = sum(((v - mean) ** 2 for v in values), Fraction(0)) / (len(values) - 1)
+    return (1 if mean > 0 else -1) * mean**2 / variance
 
 
 def _moments(returns: Series) -> tuple[float, float]:
