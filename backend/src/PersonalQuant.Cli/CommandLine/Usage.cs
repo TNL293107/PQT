@@ -61,6 +61,7 @@ internal static class Usage
         output.WriteLine("  pqt research runs [--experiment NAME] [--limit 20]");
         output.WriteLine("  pqt research run <RUN-ID>");
         output.WriteLine("  pqt research reproduce <RUN-ID>");
+        output.WriteLine("  pqt research experiment register --name NAME --holdout N --params JSON  (ADR-040)");
         output.WriteLine();
         output.WriteLine("  pqt watchlist list");
         output.WriteLine("  pqt watchlist show|create|delete <NAME>");

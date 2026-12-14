@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using PersonalQuant.Domain.Common;
 
@@ -103,13 +104,26 @@ public sealed partial class Experiment
                 $"A holdout is 1 to {MaxHoldoutPeriods} periods, not {holdoutPeriods}.");
         }
 
-        if (string.IsNullOrWhiteSpace(parameters) || !parameters.TrimStart().StartsWith('{'))
+        if (!IsJsonObject(parameters))
         {
             throw new DomainValidationException("Pre-registered parameters must be a JSON object.");
         }
 
         HoldoutPeriods = holdoutPeriods;
         PreRegisteredParameters = parameters;
+    }
+
+    private static bool IsJsonObject(string text)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            return document.RootElement.ValueKind == JsonValueKind.Object;
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Names a new experiment.</summary>

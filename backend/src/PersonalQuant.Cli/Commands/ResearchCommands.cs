@@ -38,6 +38,7 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
             "runs" => RunsAsync(command, cancellationToken),
             "run" => ShowRunAsync(command, cancellationToken),
             "reproduce" => ReproduceAsync(command, cancellationToken),
+            "experiment" => ExperimentAsync(command, cancellationToken),
             _ => Task.FromResult(Unknown(command.Verb)),
         };
     }
@@ -636,10 +637,57 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
         return ExitCode.Ok;
     }
 
+    private async Task<int> ExperimentAsync(CommandArguments command, CancellationToken cancellationToken)
+    {
+        const string usage =
+            "pqt research experiment register --name NAME --holdout N --params JSON";
+
+        if (!command.Validate(["name", "holdout", "params"], out var problem))
+        {
+            output.Problem(problem);
+            return ExitCode.Usage;
+        }
+
+        if (command.Operands is not ["register"])
+        {
+            output.Problem(usage);
+            return ExitCode.Usage;
+        }
+
+        if (!command.TryRequired("name", out var name, out var missing)
+            || !command.TryRequired("holdout", out _, out missing)
+            || !command.TryRequired("params", out var parameters, out missing))
+        {
+            output.Problem(missing + " Usage: " + usage);
+            return ExitCode.Usage;
+        }
+
+        if (!command.TryCount("holdout", 0, out var holdout, out var badHoldout))
+        {
+            output.Problem(badHoldout);
+            return ExitCode.Usage;
+        }
+
+        var registration = await jobs.Value
+            .RegisterExperimentAsync(name, holdout, parameters, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (registration.Experiment is null)
+        {
+            output.Problem(registration.Refusal ?? "The registration was refused.");
+            return ExitCode.Refused;
+        }
+
+        output.Line($"Experiment '{name}' pre-registered: holdout {holdout.ToString(CultureInfo.InvariantCulture)} "
+            + "periods. Its backtests can now be submitted (ADR-040).");
+
+        return ExitCode.Ok;
+    }
+
     private int Unknown(string verb)
     {
         output.Problem(
-            $"'research {verb}' is not a command. Try submit, list, show, runs, run or reproduce.");
+            $"'research {verb}' is not a command. Try submit, list, show, runs, run, reproduce or experiment.");
         return ExitCode.Usage;
     }
 

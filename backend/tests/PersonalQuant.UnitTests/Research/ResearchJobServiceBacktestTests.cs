@@ -103,6 +103,61 @@ public sealed partial class ResearchJobServiceTests
         Assert.Empty(harness.Jobs.Added);
     }
 
+    [Fact]
+    public async Task Registering_a_new_experiment_fixes_its_holdout_and_saves_it()
+    {
+        var harness = new Harness(versions: [1]);
+
+        var registration = await harness.Service.RegisterExperimentAsync(
+            BacktestExperiment, 8, """{"holdout":8,"regime_lookback":60}""", TestContext.Current.CancellationToken);
+
+        var staged = Assert.Single(harness.Experiments.Added);
+        Assert.Same(staged, registration.Experiment);
+        Assert.Equal(8, staged.HoldoutPeriods);
+        Assert.Equal(1, harness.UnitOfWork.SaveCount);
+    }
+
+    [Fact]
+    public async Task Registering_an_existing_experiment_without_a_holdout_fixes_it_in_place()
+    {
+        var harness = new Harness(versions: [1]);
+        var held = Experiment.Define(BacktestExperiment, null, Now);
+        harness.Experiments.Hold(held);
+
+        var registration = await harness.Service.RegisterExperimentAsync(
+            BacktestExperiment, 6, "{}", TestContext.Current.CancellationToken);
+
+        Assert.Same(held, registration.Experiment);
+        Assert.Equal(6, held.HoldoutPeriods);
+        Assert.Empty(harness.Experiments.Added);
+        Assert.Equal(1, harness.UnitOfWork.SaveCount);
+    }
+
+    [Theory]
+    // Already registered: the holdout is fixed once (DomainStateException).
+    [InlineData(BacktestExperiment, 6, "{}", "already fixed")]
+    [InlineData("backtest/c0ffee0123456789/fresh", 0, "{}", "1 to 1000")]
+    [InlineData("backtest/c0ffee0123456789/fresh", 1001, "{}", "1 to 1000")]
+    [InlineData("backtest/c0ffee0123456789/fresh", 8, "[8]", "JSON object")]
+    [InlineData("backtest/c0ffee0123456789/fresh", 8, "{oops", "JSON object")]
+    [InlineData("Not A Name", 8, "{}", "not an experiment name")]
+    public async Task A_registration_the_domain_refuses_saves_nothing(
+        string name, int holdout, string parameters, string reason)
+    {
+        var harness = new Harness(versions: [1]);
+        var held = PreRegistered();
+        harness.Experiments.Hold(held);
+
+        var registration = await harness.Service.RegisterExperimentAsync(
+            name, holdout, parameters, TestContext.Current.CancellationToken);
+
+        Assert.Null(registration.Experiment);
+        Assert.Contains(reason, registration.Refusal, StringComparison.Ordinal);
+        Assert.Empty(harness.Experiments.Added);
+        Assert.Equal(0, harness.UnitOfWork.SaveCount);
+        Assert.Equal(8, held.HoldoutPeriods);
+    }
+
     private static Experiment PreRegistered()
     {
         var experiment = Experiment.Define(BacktestExperiment, null, Now);

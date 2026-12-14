@@ -290,6 +290,51 @@ public sealed class ResearchCommandsTests
         Assert.Contains("queued", harness.Result, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task An_experiment_registration_reaches_the_service_with_what_was_typed()
+    {
+        var harness = new Harness();
+
+        var code = await harness.RunAsync(
+            "research", "experiment", "register",
+            "--name", "backtest/c0ffee0123456789/top_quantile",
+            "--holdout", "8",
+            "--params", """{"holdout":8,"regime_lookback":60}""");
+
+        Assert.Equal(ExitCode.Ok, code);
+        Assert.Equal(
+            ("backtest/c0ffee0123456789/top_quantile", 8, """{"holdout":8,"regime_lookback":60}"""),
+            harness.Jobs.LastRegistration);
+        Assert.Contains("pre-registered", harness.Result, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("research", "experiment", "register", "--holdout", "8", "--params", "{}")]
+    [InlineData("research", "experiment", "register", "--name", "x", "--params", "{}")]
+    [InlineData("research", "experiment", "register", "--name", "x", "--holdout", "8")]
+    [InlineData("research", "experiment", "register", "--name", "x", "--holdout", "eight", "--params", "{}")]
+    [InlineData("research", "experiment", "--name", "x", "--holdout", "8", "--params", "{}")]
+    [InlineData("research", "experiment", "register", "--name", "x", "--holdout", "8", "--params", "{}", "--hypothesis", "y")]
+    public async Task A_registration_missing_or_malformed_is_a_usage_error(params string[] args)
+    {
+        var harness = new Harness();
+
+        Assert.Equal(ExitCode.Usage, await harness.RunAsync(args));
+        Assert.Null(harness.Jobs.LastRegistration);
+    }
+
+    [Fact]
+    public async Task A_registration_the_service_refuses_is_reported_as_refused()
+    {
+        var harness = new Harness();
+        harness.Jobs.RefuseWith("Experiment 'x' already fixed its holdout.");
+
+        var code = await harness.RunAsync(
+            "research", "experiment", "register", "--name", "x", "--holdout", "8", "--params", "{}");
+
+        Assert.Equal(ExitCode.Refused, code);
+    }
+
     [Theory]
     // No --feature.
     [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--transform", "raw", "--participation", "0.1", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007")]
@@ -360,6 +405,8 @@ public sealed class ResearchCommandsTests
 
         public Guid? LastReproduction { get; private set; }
 
+        public (string Name, int Holdout, string Parameters)? LastRegistration { get; private set; }
+
         public void RefuseWith(string reason) => _refusal = reason;
 
         public void Hold(ResearchJob job, ResearchJobStatus status, string? error)
@@ -406,6 +453,20 @@ public sealed class ResearchCommandsTests
                 _refusal is { } reason
                     ? new ResearchJobSubmission(null, reason)
                     : new ResearchJobSubmission(ResearchJob.Submit("backtest", "{}", Now), null));
+        }
+
+        public Task<ExperimentRegistration> RegisterExperimentAsync(
+            string name,
+            int holdoutPeriods,
+            string parameters,
+            CancellationToken cancellationToken = default)
+        {
+            LastRegistration = (name, holdoutPeriods, parameters);
+
+            return Task.FromResult(
+                _refusal is { } reason
+                    ? new ExperimentRegistration(null, reason)
+                    : new ExperimentRegistration(Experiment.Define(name, null, Now), null));
         }
 
         public Task<ResearchJobSubmission> SubmitCalibrationAsync(

@@ -60,6 +60,8 @@ public sealed class ExperimentTests
     [InlineData(1001, "{}")]
     [InlineData(8, "")]
     [InlineData(8, "[8]")]
+    [InlineData(8, "{oops")]
+    [InlineData(8, "{} {}")]
     public void An_unusable_holdout_or_parameters_are_refused(int holdout, string parameters)
     {
         var experiment = Experiment.Define("backtest/0123456789abcdef/top_quantile", null, Now);

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using PersonalQuant.Domain.Common;
 using PersonalQuant.Domain.Research;
 
 namespace PersonalQuant.Application.Research;
@@ -30,6 +31,11 @@ public sealed record BacktestRequest(
     decimal SellTax = 0m,
     decimal Spread = 0m,
     decimal Slippage = 0m);
+
+/// <summary>What became of a pre-registration.</summary>
+/// <param name="Experiment">The registered experiment, or <see langword="null"/> when refused.</param>
+/// <param name="Refusal">Why it was refused, or <see langword="null"/>.</param>
+public sealed record ExperimentRegistration(Experiment? Experiment, string? Refusal);
 
 /// <summary>The <c>backtest</c> job kind (sprint 12 phase 2).</summary>
 internal sealed partial class ResearchJobService
@@ -135,6 +141,38 @@ internal sealed partial class ResearchJobService
             PayloadJson);
 
         return await QueueAsync(BacktestKind, payload, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<ExperimentRegistration> RegisterExperimentAsync(
+        string name,
+        int holdoutPeriods,
+        string parameters,
+        CancellationToken cancellationToken = default)
+    {
+        var experiment = await experiments.FindByNameAsync(name, cancellationToken).ConfigureAwait(false);
+        var isNew = experiment is null;
+
+        // The domain holds every rule: the name, the 1..1000 range, a JSON
+        // object, and a holdout fixed once.
+        try
+        {
+            experiment ??= Experiment.Define(name, hypothesis: null, clock.UtcNow);
+            experiment.PreRegister(holdoutPeriods, parameters);
+        }
+        catch (DomainException exception)
+        {
+            return new ExperimentRegistration(null, exception.Message);
+        }
+
+        if (isNew)
+        {
+            experiments.Add(experiment);
+        }
+
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        return new ExperimentRegistration(experiment, null);
     }
 
     // Capital as a decimal string: a large VND figure never passes through a

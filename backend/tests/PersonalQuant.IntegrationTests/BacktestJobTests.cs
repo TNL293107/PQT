@@ -1,8 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using PersonalQuant.Application.Abstractions;
 using PersonalQuant.Application.Research;
-using PersonalQuant.Domain.Research;
 
 namespace PersonalQuant.IntegrationTests;
 
@@ -41,13 +39,13 @@ public sealed class BacktestJobTests(DependencyContainerFixture containers) : ID
             Assert.Contains("holdout_periods", refused.Refusal, StringComparison.Ordinal);
         }
 
-        // Pre-registered through the domain and saved by EF.
+        // Pre-registered the way `pqt research experiment register` does it.
         using (var scope = factory.Services.CreateScope())
         {
-            var experiment = Experiment.Define(ExperimentName, null, DateTimeOffset.UtcNow);
-            experiment.PreRegister(8, """{"holdout": 8, "regime_lookback": 60}""");
-            scope.ServiceProvider.GetRequiredService<IExperimentRepository>().Add(experiment);
-            await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().SaveChangesAsync(cancellation);
+            var registration = await scope.ServiceProvider.GetRequiredService<IResearchJobService>()
+                .RegisterExperimentAsync(ExperimentName, 8, """{"holdout": 8, "regime_lookback": 60}""", cancellation);
+
+            Assert.Null(registration.Refusal);
         }
 
         using (var scope = factory.Services.CreateScope())
