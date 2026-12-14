@@ -17,6 +17,18 @@ def test_a_single_period_has_sharpe_0() -> None:
     assert v.sharpe([0.05]) == 0.0
 
 
+@pytest.mark.parametrize("value", [0.1, 0.07, 1e-9, -0.3])
+def test_a_constant_series_has_sharpe_0_whatever_its_float_mean(value: float) -> None:
+    assert v.sharpe([value] * 3) == 0.0
+
+
+def test_the_same_returns_in_another_order_give_the_same_sharpe() -> None:
+    # Exact equality: PBO's average ranks and the winner's ties depend on it.
+    returns = [0.013, -0.007, 0.021, 0.0004, -0.019, 0.008, 0.011]
+
+    assert v.sharpe(returns) == v.sharpe(list(reversed(returns))) == v.sharpe(sorted(returns))
+
+
 @pytest.mark.parametrize(
     "call",
     [

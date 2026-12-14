@@ -105,11 +105,15 @@ def sharpe(returns: Series) -> float:
 
     Not annualised. A series with zero variance, or under two periods, has Sharpe 0.
     """
-    if len(returns) < 2:
+    # A constant series is checked directly: its float mean can miss the value.
+    if len(returns) < 2 or min(returns) == max(returns):
         return 0.0
 
-    deviation = statistics.stdev(returns)
-    return 0.0 if deviation == 0 else statistics.mean(returns) / deviation
+    # fsum is exactly rounded, so the same returns in any order give the same
+    # Sharpe: ties between trials are exact, as ADR-040's tie rules need.
+    mean = math.fsum(returns) / len(returns)
+    variance = math.fsum((r - mean) ** 2 for r in returns) / (len(returns) - 1)
+    return 0.0 if variance == 0 else mean / math.sqrt(variance)
 
 
 def out_of_sample(trials: Sequence[Series], holdout: int = 8) -> OutOfSample:
