@@ -362,6 +362,41 @@ def test_perturbations_are_the_quantile_and_cost_neighbours_of_the_winner(tmp_pa
     assert metrics["collapses"] in (0.0, 1.0)
 
 
+def test_a_trial_excluding_one_more_name_than_the_winner_is_a_perturbation(
+    tmp_path: Path,
+) -> None:
+    # The winner was recorded before exclude existed: it excluded nothing.
+    neighbours = [
+        {**BASE, "exclude": ["AAA"], "targets_hash": "x1"},
+        {**BASE, "exclude": ["FFF"], "targets_hash": "x6"},
+    ]
+    strangers = [
+        {**BASE, "exclude": ["AAA", "BBB"], "targets_hash": "x12"},  # two names
+        {**BASE, "exclude": ["AAA"], "targets_hash": "x1", "quantiles": 4},  # two changes
+        {**BASE, "exclude": [], "targets_hash": "t5", "participation": 0.05},
+    ]
+    store = _perturbation_store(tmp_path, [*neighbours, *strangers])
+
+    outcome = _validate(tmp_path, store, "perturbation")
+
+    assert outcome.result["perturbation_trials"] == [2, 3]
+
+
+def test_dropping_one_name_is_counted_from_the_winner_s_own_exclusions(tmp_path: Path) -> None:
+    winner = {**BASE, "exclude": ["AAA"], "targets_hash": "x1"}
+    others = [
+        {**BASE, "exclude": ["AAA", "CCC"], "targets_hash": "x13"},  # one more: yes
+        {**BASE, "exclude": [], "targets_hash": "t5"},  # one fewer: no
+        {**BASE, "exclude": ["CCC"], "targets_hash": "x3"},  # a different one: no
+    ]
+    rng = random.Random(25)  # noqa: S311
+    series = [[0.03 + rng.gauss(0, 0.01) for _ in range(T)]]
+    series += [[rng.gauss(0, 0.04) for _ in range(T)] for _ in others]
+    store = _Store(tmp_path, series, params=[winner, *others])
+
+    assert _validate(tmp_path, store, "perturbation").result["perturbation_trials"] == [2]
+
+
 def test_a_winner_without_a_perturbation_is_refused(tmp_path: Path) -> None:
     store = _perturbation_store(tmp_path, [{**BASE, "participation": 0.05}])
 

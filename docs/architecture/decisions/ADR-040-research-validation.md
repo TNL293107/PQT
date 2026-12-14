@@ -208,9 +208,11 @@ The Lead's rulings on the gaps found while building the `validation` queue job
 - **The regime's session.** A trial's period starts at its first fill's open. Its regime is read at
   the close of the session before, the rebalance session t, so nothing inside the period is used.
 - **Perturbations, from the run parameters.** A trial is a perturbation of the winner when its
-  parameters equal the winner's except that either its `quantiles` differ by exactly 1 (with the
-  `targets_hash` that follows), or every cost is the winner's × 0.5, or every cost is × 2. A
-  winner with no perturbation trial is refused.
+  parameters equal the winner's except that either its `quantiles` differ by exactly 1, or every
+  cost is the winner's × 0.5, or every cost is × 2, or its `exclude` holds the winner's exclusions
+  and exactly one ticker more (drop one name). The `targets_hash` follows the change. A winner
+  with no perturbation trial is refused. A trial recorded before `exclude` existed excluded
+  nothing.
 - **One build, one calendar.** Trials that read more than one dataset build, or whose periods do
   not start on the same sessions, are refused for every method: a validation compares trials
   period by period.
@@ -221,9 +223,3 @@ The Lead's rulings on the gaps found while building the `validation` queue job
   experiment now has fewer trials than recorded.
 - **Absent.** A method below its floor records its statistic as null; the reason is in the job's
   result.
-
-## Known limits
-
-- **Drop one name (method 3) is not recognised as a perturbation.** The backtest job has no field
-  to exclude an instrument from the universe, so no such trial can be run or identified. Adding
-  an `exclude` field to the backtest payload is backlog that must land before the Phase 8 report.
