@@ -166,3 +166,21 @@ numbers only (ADR-041).
   parameters.
 - Every Phase 8 number on this window is exploratory (ADR-033 §5). The report states each
   method's effective sample and which methods were absent and why.
+
+## Clarifications (2026-12-14)
+
+The Lead's rulings on four points of the interface this ADR left open, settled while building
+`personal_quant.validation` (PR #49). Each has a test in `quant/tests/test_validation.py`.
+
+- **Walk-forward with a remainder (method 2).** When `T − train` is not a multiple of `test`, the
+  earliest `(T − train) mod test` periods are dropped, so the last fold ends on the last period.
+  This matches CSCV, which also drops its remainder from the front.
+- **Perturbation has no floor (method 3).** This ADR sets none, so its result carries no `absent`
+  field. A call with no perturbed trials is an error (`ValueError`), not an absent result: it
+  means the perturbations were never run, not that the sample was small.
+- **Regime split (method 4).** The result always holds both regimes, `up` and `down`. A regime
+  below its floor of 6 periods, including one with no periods at all, has its mean and Sharpe
+  absent with the reason.
+- **Trial count (method 5).** `deflated_sharpe` refuses (`ValueError`) a `trial_count` below the
+  number of succeeded trials it is given. N counts every non-reproduction run, failed included,
+  so it can never be smaller than N_s; a smaller one means N was read wrongly.
