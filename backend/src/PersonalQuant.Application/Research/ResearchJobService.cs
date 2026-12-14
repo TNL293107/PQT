@@ -189,6 +189,14 @@ public interface IResearchJobService
         BacktestRequest request,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Queues one ADR-040 validation method over a backtest experiment's trials.</summary>
+    /// <param name="request">The experiment and the method.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The queued job, or why it was refused.</returns>
+    Task<ResearchJobSubmission> SubmitValidationAsync(
+        ValidationRequest request,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Fixes an experiment's holdout and parameters before its first trial (ADR-040), creating
     /// the experiment when it does not exist.

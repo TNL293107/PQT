@@ -55,6 +55,13 @@ public sealed class BacktestJobTests(DependencyContainerFixture containers) : ID
 
             Assert.True(queued.Queued, queued.Refusal);
             Assert.Equal("backtest", queued.Job!.Kind);
+
+            // A validation of it, queued under its own kind (sprint 13 phase 2).
+            var validation = await scope.ServiceProvider.GetRequiredService<IResearchJobService>()
+                .SubmitValidationAsync(new ValidationRequest(ExperimentName, "pbo"), cancellation);
+
+            Assert.True(validation.Queued, validation.Refusal);
+            Assert.Equal("validation", validation.Job!.Kind);
         }
 
         // What the worker reads as quant_research: the holdout and the jsonb, and

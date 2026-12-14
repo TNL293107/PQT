@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from personal_quant.analytics.calibration import CostModel
@@ -40,6 +40,9 @@ from personal_quant.research.history import PointInTimeError
 from personal_quant.research.labelled import LabelledDataset
 from personal_quant.research.momentum_slice import SliceResult, run_momentum_slice
 from personal_quant.research.protocols import FeatureEngine
+
+if TYPE_CHECKING:
+    from personal_quant.worker.validation import TrialReader
 
 __all__ = [
     "CALIBRATION",
@@ -380,7 +383,10 @@ def calibration_handler(
 
 
 def reproduce_run_handler(
-    dataset_root: Path, runs: RunReader, engines: Sequence[FeatureEngine] | None = None
+    dataset_root: Path,
+    runs: RunReader,
+    engines: Sequence[FeatureEngine] | None = None,
+    reproducers: Mapping[str, Callable[[RecordedRun], JobOutcome]] | None = None,
 ) -> Handler:
     """Build the handler that re-executes a recorded run and diffs its metrics.
 
@@ -394,11 +400,14 @@ def reproduce_run_handler(
         dataset_root: The directory the backend exports datasets into.
         runs: Where the recorded run is read.
         engines: The features a factor evaluation may name; the catalogue's when ``None``.
+        reproducers: Re-executions by strategy for runs that carry their own inputs
+            (a validation re-reads its recorded source runs), checked by them.
 
     Returns:
         The handler.
     """
     provider = LocalDatasetProvider(dataset_root)
+    others = dict(reproducers or {})
     momentum = momentum_slice_handler(dataset_root)
     evaluation = factor_evaluation_handler(dataset_root, engines)
     calibration = calibration_handler(dataset_root, engines)
@@ -417,41 +426,12 @@ def reproduce_run_handler(
         if recorded is None:
             raise JobRejectedError(f"No research run {run_id} is recorded.")
 
-        if recorded.strategy not in (MOMENTUM_SLICE, FACTOR_EVALUATION, CALIBRATION):
-            raise JobRejectedError(
-                f"Run {run_id} ran '{recorded.strategy}', which cannot be reproduced."
-            )
+        if recorded.strategy in others:
+            rerun = others[recorded.strategy](recorded)
+        else:
+            rerun = _rerun(recorded, provider, momentum, evaluation, calibration)
 
-        # A factor evaluation's feature version is checked against the dataset's
-        # request when the labelled dataset is opened.
-        current = _factor_version(Momentum())
-
-        if recorded.strategy == MOMENTUM_SLICE and recorded.factor_version != current:
-            raise JobRejectedError(
-                f"Run {run_id} used {recorded.factor_version}; this code computes {current}."
-            )
-
-        manifest = provider.open(recorded.dataset_id, recorded.dataset_version).manifest
-
-        if manifest.content_hash != recorded.content_hash:
-            raise JobRejectedError(
-                f"{recorded.dataset_id} v{recorded.dataset_version} now hashes to "
-                f"{manifest.content_hash}, not the {recorded.content_hash} the run read."
-            )
-
-        try:
-            rerun = {
-                MOMENTUM_SLICE: momentum,
-                FACTOR_EVALUATION: evaluation,
-                CALIBRATION: calibration,
-            }[recorded.strategy]({**recorded.parameters, "experiment": recorded.experiment})
-        except TrialFailedError as failure:
-            # A failed reproduction is not a trial (ADR-036 §5): it names the run
-            # it re-executed, keeps status failed and takes no index.
-            failure.run = replace(failure.run, reproduces_run_id=run_id)
-            raise
-
-        assert rerun.run is not None  # noqa: S101 - both handlers always record one
+        assert rerun.run is not None  # noqa: S101 - every re-execution records one
 
         differences = compare_metrics(recorded.metrics, rerun.run.metrics)
         now = code_commit()
@@ -470,11 +450,56 @@ def reproduce_run_handler(
     return handle
 
 
+def _rerun(
+    recorded: RecordedRun,
+    provider: LocalDatasetProvider,
+    momentum: Handler,
+    evaluation: Handler,
+    calibration: Handler,
+) -> JobOutcome:
+    run_id = recorded.run_id
+
+    if recorded.strategy not in (MOMENTUM_SLICE, FACTOR_EVALUATION, CALIBRATION):
+        raise JobRejectedError(
+            f"Run {run_id} ran '{recorded.strategy}', which cannot be reproduced."
+        )
+
+    # A factor evaluation's feature version is checked against the dataset's
+    # request when the labelled dataset is opened.
+    current = _factor_version(Momentum())
+
+    if recorded.strategy == MOMENTUM_SLICE and recorded.factor_version != current:
+        raise JobRejectedError(
+            f"Run {run_id} used {recorded.factor_version}; this code computes {current}."
+        )
+
+    manifest = provider.open(recorded.dataset_id, recorded.dataset_version).manifest
+
+    if manifest.content_hash != recorded.content_hash:
+        raise JobRejectedError(
+            f"{recorded.dataset_id} v{recorded.dataset_version} now hashes to "
+            f"{manifest.content_hash}, not the {recorded.content_hash} the run read."
+        )
+
+    try:
+        return {
+            MOMENTUM_SLICE: momentum,
+            FACTOR_EVALUATION: evaluation,
+            CALIBRATION: calibration,
+        }[recorded.strategy]({**recorded.parameters, "experiment": recorded.experiment})
+    except TrialFailedError as failure:
+        # A failed reproduction is not a trial (ADR-036 §5): it names the run
+        # it re-executed, keeps status failed and takes no index.
+        failure.run = replace(failure.run, reproduces_run_id=run_id)
+        raise
+
+
 def default_handlers(
     dataset_root: Path,
     runs: RunReader,
     artifact_root: Path | None = None,
     holdouts: Callable[[str], int | None] | None = None,
+    trials: TrialReader | None = None,
 ) -> dict[str, Handler]:
     """Return every handler the worker runs, by kind.
 
@@ -485,20 +510,30 @@ def default_handlers(
             refused without it.
         holdouts: Reads an experiment's ``holdout_periods``; a backtest is
             refused without it.
+        trials: Reads a backtest experiment's trials; a validation is refused
+            without it.
 
     Returns:
         The handlers.
     """
-    # Imported here: the backtest module reuses this one's payload checks.
+    # Imported here: these modules reuse this one's payload checks.
     from personal_quant.worker.backtest import BACKTEST, backtest_handler
+    from personal_quant.worker.validation import (
+        VALIDATION,
+        validation_handler,
+        validation_reproducer,
+    )
+
+    validation = validation_reproducer(dataset_root, artifact_root, trials)
 
     return {
         MOMENTUM_SLICE: momentum_slice_handler(dataset_root),
-        REPRODUCE_RUN: reproduce_run_handler(dataset_root, runs),
+        REPRODUCE_RUN: reproduce_run_handler(dataset_root, runs, None, {VALIDATION: validation}),
         FACTOR_EVALUATION: factor_evaluation_handler(dataset_root),
         FACTOR_CORRELATION: factor_correlation_handler(dataset_root),
         CALIBRATION: calibration_handler(dataset_root),
         BACKTEST: backtest_handler(dataset_root, artifact_root, holdouts),
+        VALIDATION: validation_handler(dataset_root, artifact_root, trials),
     }
 
 
