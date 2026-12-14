@@ -72,12 +72,6 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.xfail(
-    strict=True,
-    reason="sprint 13 research validation not built yet (ADR-040)",
-    raises=ImportError,
-)
-
 K = 200  # fixed seeds 0..199: a single seed passes or fails by luck (ADR-040)
 N = 20
 T = 16  # the in-sample window every method but OOS runs on
