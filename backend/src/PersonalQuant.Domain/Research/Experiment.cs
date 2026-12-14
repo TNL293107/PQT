@@ -135,7 +135,12 @@ public sealed partial class Experiment
     {
         try
         {
-            return JsonNode.Parse(text) as JsonObject;
+            var parsed = JsonNode.Parse(text) as JsonObject;
+
+            // A JsonObject reads its properties lazily: count them here, so a
+            // duplicate key is refused now rather than thrown later.
+            _ = parsed?.Count;
+            return parsed;
         }
         catch (Exception exception) when (exception is JsonException or ArgumentException)
         {
