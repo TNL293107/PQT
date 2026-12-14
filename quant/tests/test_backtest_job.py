@@ -84,7 +84,12 @@ def _price(rate: float, index: int, later: float | None, cut: int) -> Decimal:
     return Decimal(str(round(20_000 * (1 + rate) ** cut * (1 + later) ** (index - cut), -1)))
 
 
-def _write(root: Path, later: Mapping[str, float] | None = None, cut: int = 0) -> None:
+def _write(
+    root: Path,
+    later: Mapping[str, float] | None = None,
+    cut: int = 0,
+    rates: Mapping[str, float] = RATES,
+) -> None:
     bars = [
         SyntheticBar(
             name,
@@ -92,7 +97,7 @@ def _write(root: Path, later: Mapping[str, float] | None = None, cut: int = 0) -
             _price(rate, index, None if later is None else later[name], cut),
             volume=10_000_000,
         )
-        for name, rate in RATES.items()
+        for name, rate in rates.items()
         for index, session in enumerate(SESSIONS)
     ]
     write_dataset(
@@ -100,7 +105,7 @@ def _write(root: Path, later: Mapping[str, float] | None = None, cut: int = 0) -
         SyntheticDataset(
             dataset_id=DATASET,
             bars=bars,
-            spells={name: [(SESSIONS[0], None)] for name in RATES},
+            spells={name: [(SESSIONS[0], None)] for name in rates},
             request={
                 "universe": "TEST30",
                 "as_of": None,
@@ -183,6 +188,43 @@ def test_an_excluded_name_is_never_held_and_the_rest_are_ranked_without_it(
     assert without.run.parameters["exclude"] == ["AAA", "FFF"]  # sorted
     assert held.run.parameters["exclude"] == []
     assert without.run.parameters["targets_hash"] != held.run.parameters["targets_hash"]
+
+
+def test_a_job_queued_before_exclude_existed_excludes_nothing(tmp_path: Path) -> None:
+    datasets = tmp_path / "datasets"
+    _write(datasets)
+    payload = _payload()
+    del payload["exclude"]
+
+    outcome = backtest_handler(datasets, tmp_path / "artifacts", _holdouts, ENGINES)(payload)
+
+    assert outcome.run is not None
+    assert outcome.run.parameters["exclude"] == []
+
+
+def test_names_are_excluded_before_the_cross_sectional_transform(tmp_path: Path) -> None:
+    # wz-1 needs 5 names. Six less two leaves four: no z-scores, so nothing is held.
+    # Dropped after the transform, the four would still carry scores and be bought.
+    held, root = _run(tmp_path / "a", transform_version="wz-1")
+    without, excluded_root = _run(tmp_path / "b", transform_version="wz-1", exclude=["AAA", "BBB"])
+
+    def filled(outcome: JobOutcome, at: Path) -> int:
+        trades = read_artifact(at, outcome.artifacts[1])
+        return sum(Decimal(t["filled_quantity"]) > 0 for t in trades)
+
+    assert filled(held, root) > 0
+    assert filled(without, excluded_root) == 0
+
+
+def test_a_ticker_two_instruments_share_is_refused(tmp_path: Path) -> None:
+    # Tickers are labels (ADR-023 §4): aaa and aaa2 are both AAA here.
+    datasets = tmp_path / "datasets"
+    _write(datasets, rates={**RATES, "aaa2": 0.002})
+
+    with pytest.raises(JobRejectedError, match="not exactly one instrument"):
+        backtest_handler(datasets, tmp_path / "artifacts", _holdouts, ENGINES)(
+            _payload(exclude=["AAA"])
+        )
 
 
 def test_a_changed_cost_is_a_new_trial_of_the_same_experiment(tmp_path: Path) -> None:

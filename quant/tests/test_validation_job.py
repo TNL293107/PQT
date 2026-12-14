@@ -419,6 +419,23 @@ def test_a_trial_excluding_one_more_name_than_the_winner_is_a_perturbation(
     assert outcome.result["perturbation_trials"] == [2, 3]
 
 
+def test_a_trial_recorded_before_exclude_existed_counts_as_excluding_nothing(
+    tmp_path: Path,
+) -> None:
+    # The winner was recorded with exclude []; its neighbours before the field existed.
+    winner = {**BASE, "exclude": []}
+    legacy = [
+        {**BASE, "quantiles": 4, "targets_hash": "t4"},  # no exclude key: a neighbour
+        {**BASE, "costs": _costs(2.0)},  # no exclude key: a neighbour
+    ]
+    rng = random.Random(30)  # noqa: S311
+    series = [[0.03 + rng.gauss(0, 0.01) for _ in range(T)]]
+    series += [[rng.gauss(0, 0.04) for _ in range(T)] for _ in legacy]
+    store = _Store(tmp_path, series, params=[winner, *legacy])
+
+    assert _validate(tmp_path, store, "perturbation").result["perturbation_trials"] == [2, 3]
+
+
 def test_dropping_one_name_is_counted_from_the_winner_s_own_exclusions(tmp_path: Path) -> None:
     winner = {**BASE, "exclude": ["AAA"], "targets_hash": "x1"}
     others = [
