@@ -64,3 +64,12 @@ def test_walk_forward_drops_the_earliest_periods_so_the_last_fold_ends_last() ->
 def test_a_flat_winner_scores_as_a_probabilistic_sharpe_of_one_half() -> None:
     # Both trials flat: V = 0 so SR0 = 0, and SR = 0 gives Phi(0).
     assert v.deflated_sharpe([FLAT, FLAT], trial_count=2).value == 0.5
+
+
+def test_a_regime_with_no_periods_is_still_in_the_split_and_absent() -> None:
+    split = v.regime_split([0.01] * 6, ["up"] * 6)
+
+    assert set(split) == {"up", "down"}
+    assert split["down"].periods == 0
+    assert split["down"].mean is None
+    assert split["down"].absent
