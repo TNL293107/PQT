@@ -217,7 +217,7 @@ The Lead's rulings on the gaps found while building the `validation` queue job
   and exactly one ticker more (drop one name). The `targets_hash` follows the change. A winner
   with no perturbation trial is refused. A trial recorded before `exclude` existed excluded
   nothing. A trial with the winner's own parameters (a resubmission) is never its perturbation,
-  even when every cost is 0, so that Ã— 0.5 and Ã— 2 leave it unchanged.
+  even when every cost is 0, so that × 0.5 and × 2 leave it unchanged.
 - **One build, one calendar.** Trials that read more than one dataset build, or whose periods do
   not start on the same sessions, are refused for every method: a validation compares trials
   period by period.

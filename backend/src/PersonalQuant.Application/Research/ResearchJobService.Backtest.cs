@@ -21,7 +21,7 @@ namespace PersonalQuant.Application.Research;
 /// <param name="Spread">The spread, a fraction of notional.</param>
 /// <param name="Slippage">Slippage on each leg, a fraction of notional.</param>
 /// <param name="Exclude">
-/// Tickers left out of the universe, for a drop-one-name perturbation (ADR-040 Â§3); none when
+/// Tickers left out of the universe, for a drop-one-name perturbation (ADR-040 §3); none when
 /// <see langword="null"/>.
 /// </param>
 public sealed record BacktestRequest(

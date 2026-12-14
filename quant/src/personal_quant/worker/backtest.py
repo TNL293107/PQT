@@ -19,7 +19,7 @@ artifacts keep the full series for the OOS job.
 
 A backtest is reproduced by submitting it again: ``reproduce_run`` refuses it.
 
-``exclude`` lists tickers left out of the universe (ADR-040 Â§3's drop-one-name
+``exclude`` lists tickers left out of the universe (ADR-040 §3's drop-one-name
 perturbation). Each must be exactly one instrument of the build; it leaves the
 cross-section before the transform, and the sorted list is a run parameter.
 """
@@ -106,6 +106,9 @@ def backtest_handler(
     provider = LocalDatasetProvider(dataset_root)
 
     def handle(payload: Mapping[str, Any]) -> JobOutcome:
+        # A job queued before ``exclude`` existed excludes nothing.
+        payload = {"exclude": [], **payload}
+
         if artifact_root is None:
             raise JobRejectedError(
                 "PQT_ARTIFACT_ROOT is not set: a backtest's artifacts have nowhere to go."
