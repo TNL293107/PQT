@@ -89,6 +89,22 @@ public sealed partial class ResearchJobServiceTests
         Assert.Contains("at most 128", submission.Refusal, StringComparison.Ordinal);
     }
 
+    [Theory]
+    // validation/ + 117 characters is 128, the most a name may have; 118 is one over.
+    [InlineData(117, true)]
+    [InlineData(118, false)]
+    public async Task A_name_is_validated_up_to_exactly_the_longest_name_allowed(int length, bool queued)
+    {
+        var name = "backtest/" + new string('x', length - 9);
+        var harness = new Harness(versions: []);
+        harness.Experiments.Hold(Registered(name));
+
+        var submission = await harness.Service.SubmitValidationAsync(
+            new ValidationRequest(name, "pbo"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(queued, submission.Queued);
+    }
+
     private static Experiment Registered(string name)
     {
         var experiment = Experiment.Define(name, null, Now);

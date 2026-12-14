@@ -84,7 +84,12 @@ def _price(rate: float, index: int, later: float | None, cut: int) -> Decimal:
     return Decimal(str(round(20_000 * (1 + rate) ** cut * (1 + later) ** (index - cut), -1)))
 
 
-def _write(root: Path, later: Mapping[str, float] | None = None, cut: int = 0) -> None:
+def _write(
+    root: Path,
+    later: Mapping[str, float] | None = None,
+    cut: int = 0,
+    rates: Mapping[str, float] = RATES,
+) -> None:
     bars = [
         SyntheticBar(
             name,
@@ -92,7 +97,7 @@ def _write(root: Path, later: Mapping[str, float] | None = None, cut: int = 0) -
             _price(rate, index, None if later is None else later[name], cut),
             volume=10_000_000,
         )
-        for name, rate in RATES.items()
+        for name, rate in rates.items()
         for index, session in enumerate(SESSIONS)
     ]
     write_dataset(
@@ -100,7 +105,7 @@ def _write(root: Path, later: Mapping[str, float] | None = None, cut: int = 0) -
         SyntheticDataset(
             dataset_id=DATASET,
             bars=bars,
-            spells={name: [(SESSIONS[0], None)] for name in RATES},
+            spells={name: [(SESSIONS[0], None)] for name in rates},
             request={
                 "universe": "TEST30",
                 "as_of": None,
@@ -129,6 +134,7 @@ def _payload(**changes: object) -> dict[str, Any]:
         "quantiles": 3,
         "participation": 0.1,
         "initial_capital": "100000000",
+        "exclude": [],
         "buy_fee": 0.0015,
         "sell_fee": 0.0016,
         "sell_tax": 0.001,
@@ -158,6 +164,67 @@ def test_a_backtest_is_one_trial_of_its_constructor_experiment(tmp_path: Path) -
     assert outcome.run.parameters["quantiles"] == 3
     assert outcome.run.parameters["strategy"] == f"{TRAILING.name}@1:raw"
     assert outcome.result["metrics"] == dict(outcome.run.metrics)
+
+
+def test_an_excluded_name_is_never_held_and_the_rest_are_ranked_without_it(
+    tmp_path: Path,
+) -> None:
+    # FFF has the best momentum, so the top quantile holds it unless it is excluded.
+    held, root = _run(tmp_path / "a")
+    without, excluded_root = _run(tmp_path / "b", exclude=["FFF", "AAA"])
+
+    def bought(outcome: JobOutcome, at: Path) -> set[str]:
+        return {
+            t["instrument_id"]
+            for t in read_artifact(at, outcome.artifacts[1])
+            if Decimal(t["filled_quantity"]) > 0
+        }
+
+    assert "fff" in bought(held, root)
+    assert not {"fff", "aaa"} & bought(without, excluded_root)
+    assert bought(without, excluded_root)  # the next best are held instead
+    assert without.run is not None
+    assert held.run is not None
+    assert without.run.parameters["exclude"] == ["AAA", "FFF"]  # sorted
+    assert held.run.parameters["exclude"] == []
+    assert without.run.parameters["targets_hash"] != held.run.parameters["targets_hash"]
+
+
+def test_a_job_queued_before_exclude_existed_excludes_nothing(tmp_path: Path) -> None:
+    datasets = tmp_path / "datasets"
+    _write(datasets)
+    payload = _payload()
+    del payload["exclude"]
+
+    outcome = backtest_handler(datasets, tmp_path / "artifacts", _holdouts, ENGINES)(payload)
+
+    assert outcome.run is not None
+    assert outcome.run.parameters["exclude"] == []
+
+
+def test_names_are_excluded_before_the_cross_sectional_transform(tmp_path: Path) -> None:
+    # wz-1 needs 5 names. Six less two leaves four: no z-scores, so nothing is held.
+    # Dropped after the transform, the four would still carry scores and be bought.
+    held, root = _run(tmp_path / "a", transform_version="wz-1")
+    without, excluded_root = _run(tmp_path / "b", transform_version="wz-1", exclude=["AAA", "BBB"])
+
+    def filled(outcome: JobOutcome, at: Path) -> int:
+        trades = read_artifact(at, outcome.artifacts[1])
+        return sum(Decimal(t["filled_quantity"]) > 0 for t in trades)
+
+    assert filled(held, root) > 0
+    assert filled(without, excluded_root) == 0
+
+
+def test_a_ticker_two_instruments_share_is_refused(tmp_path: Path) -> None:
+    # Tickers are labels (ADR-023 §4): aaa and aaa2 are both AAA here.
+    datasets = tmp_path / "datasets"
+    _write(datasets, rates={**RATES, "aaa2": 0.002})
+
+    with pytest.raises(JobRejectedError, match="not exactly one instrument"):
+        backtest_handler(datasets, tmp_path / "artifacts", _holdouts, ENGINES)(
+            _payload(exclude=["AAA"])
+        )
 
 
 def test_a_changed_cost_is_a_new_trial_of_the_same_experiment(tmp_path: Path) -> None:
@@ -194,6 +261,11 @@ def test_the_same_payload_reproduces_its_equity_curve(tmp_path: Path) -> None:
         ({"quantiles": 0}, "quantiles"),
         ({"feature": "not_built"}, "not built"),
         ({"surplus": 1}, "Unknown"),
+        ({"exclude": "BBB"}, "list of tickers"),
+        ({"exclude": [""]}, "list of tickers"),
+        ({"exclude": ["BBB", "BBB"]}, "twice"),
+        ({"exclude": ["ZZZ"]}, "not exactly one instrument"),
+        ({"exclude": ["bbb"]}, "not exactly one instrument"),
     ],
 )
 def test_a_payload_the_job_cannot_use_is_refused(

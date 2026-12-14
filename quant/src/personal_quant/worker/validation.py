@@ -25,8 +25,8 @@ Pre-registered parameters read (ADR-040), with their defaults:
 Perturbations (§3). A trial is a perturbation of the winner when its
 parameters equal the winner's except, either, ``quantiles`` differs by exactly
 1 (with the ``targets_hash`` that follows from it), or every cost is the
-winner's x 0.5, or every cost is x 2. Dropping one name is not recognised:
-the backtest job has no field for it yet.
+winner's x 0.5, or every cost is x 2, or ``exclude`` holds the winner's
+exclusions and exactly one name more (drop one name; ``targets_hash`` follows).
 
 Regime (§4). The index is built from the dataset build every trial read
 (its content hash must match theirs). A period starts at its first fill's
@@ -475,7 +475,8 @@ def _perturbation(
     if not perturbed:
         raise JobRejectedError(
             f"The winner, trial {inputs.trials[winner].trial_index}, has no perturbation trial "
-            "(quantiles +/- 1, or every cost x 0.5 or x 2, all else equal)."
+            "(quantiles +/- 1, every cost x 0.5 or x 2, or one more name excluded; "
+            "all else equal)."
         )
 
     result = v.perturbation(in_sample[winner], [in_sample[i] for i in perturbed])
@@ -572,6 +573,19 @@ def _perturbs(base: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     def without(params: Mapping[str, Any], *names: str) -> dict[str, Any]:
         return {k: val for k, val in params.items() if k not in names}
 
+    # A trial recorded before ``exclude`` existed excluded nothing.
+    base, other = {"exclude": [], **base}, {"exclude": [], **other}
+    kept, dropped = base["exclude"], other["exclude"]
+
+    if (
+        isinstance(kept, list)
+        and isinstance(dropped, list)
+        and set(kept) < set(dropped)
+        and len(set(dropped) - set(kept)) == 1
+        and without(base, "exclude", "targets_hash") == without(other, "exclude", "targets_hash")
+    ):
+        return True
+
     low, high = base.get("quantiles"), other.get("quantiles")
 
     if (
@@ -588,7 +602,12 @@ def _perturbs(base: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     if not isinstance(costs, Mapping) or not isinstance(changed, Mapping):
         return False
 
-    if without(base, "costs") != without(other, "costs") or set(costs) != set(_COSTS):
+    # A resubmitted duplicate of a zero-cost winner is x 0.5 and x 2 of it: not a change.
+    if (
+        without(base, "costs") != without(other, "costs")
+        or set(costs) != set(_COSTS)
+        or dict(changed) == dict(costs)
+    ):
         return False
 
     return any(all(changed.get(c) == costs[c] * factor for c in _COSTS) for factor in (0.5, 2.0))

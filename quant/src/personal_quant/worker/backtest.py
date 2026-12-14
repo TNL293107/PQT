@@ -18,6 +18,10 @@ result and ``research.runs`` metrics) cover the in-sample periods only; the
 artifacts keep the full series for the OOS job.
 
 A backtest is reproduced by submitting it again: ``reproduce_run`` refuses it.
+
+``exclude`` lists tickers left out of the universe (ADR-040 §3's drop-one-name
+perturbation). Each must be exactly one instrument of the build; it leaves the
+cross-section before the transform, and the sorted list is a run parameter.
 """
 
 from __future__ import annotations
@@ -73,6 +77,7 @@ _FIELDS = frozenset(
         "quantiles",
         "participation",
         "initial_capital",
+        "exclude",
         *_COST_FIELDS,
     }
 )
@@ -101,6 +106,9 @@ def backtest_handler(
     provider = LocalDatasetProvider(dataset_root)
 
     def handle(payload: Mapping[str, Any]) -> JobOutcome:
+        # A job queued before ``exclude`` existed excludes nothing.
+        payload = {"exclude": [], **payload}
+
         if artifact_root is None:
             raise JobRejectedError(
                 "PQT_ARTIFACT_ROOT is not set: a backtest's artifacts have nowhere to go."
@@ -112,6 +120,7 @@ def backtest_handler(
         participation = _participation(payload["participation"])
         costs = CostModel(*(_fraction(payload, name) for name in _COST_FIELDS))
         capital = _capital(payload["initial_capital"])
+        exclude = _exclusions(payload["exclude"])
 
         expected = experiment_name(dataset_id, CONSTRUCTOR)
 
@@ -142,11 +151,12 @@ def backtest_handler(
                 f"its request names {', '.join(sorted(declared))}."
             )
 
+        excluded = _instruments(labelled, exclude)
         strategy = f"{feature}@{declared[feature].version}:{transform}"
         config = BacktestConfig(costs=costs, participation=participation, initial_capital=capital)
 
         try:
-            targets = _targets(labelled, feature, transform, quantiles)
+            targets = _targets(labelled, feature, transform, quantiles, excluded)
             result = run_backtest(
                 labelled.dataset, targets, config, strategy=strategy, constructor=CONSTRUCTOR
             )
@@ -168,7 +178,7 @@ def backtest_handler(
 
         run = replace(
             result.run,
-            parameters={**result.run.parameters, "quantiles": quantiles},
+            parameters={**result.run.parameters, "quantiles": quantiles, "exclude": exclude},
             metrics=_in_sample_metrics(result, capital, holdout),
         )
         result = replace(result, run=run)
@@ -184,14 +194,23 @@ def backtest_handler(
 
 
 def _targets(
-    labelled: LabelledDataset, feature: str, transform: str, quantiles: int
+    labelled: LabelledDataset,
+    feature: str,
+    transform: str,
+    quantiles: int,
+    excluded: frozenset[str] = frozenset(),
 ) -> dict[date, Mapping[str, float]]:
-    """The feature's top quantile at each rebalance, through the harness (rule 1)."""
+    """The feature's top quantile at each rebalance, through the harness (rule 1).
+
+    An excluded instrument leaves the cross-section before the transform, so
+    the quantiles are formed as if it were not in the universe (ADR-040 §3).
+    """
     constructor = TopQuantile(quantiles)
     targets: dict[date, Mapping[str, float]] = {}
 
     for rebalance in labelled.rebalances(only=feature):
-        scores = TRANSFORMS[transform](rebalance.features[feature])
+        section = rebalance.features[feature]
+        scores = TRANSFORMS[transform]({k: x for k, x in section.items() if k not in excluded})
         targets[rebalance.session] = constructor.weights(scores) if scores else {}
 
     return targets
@@ -211,6 +230,40 @@ def _in_sample_metrics(result: BacktestResult, capital: Decimal, holdout: int) -
         "trades": float(trades),
         "periods": float(count),
     }
+
+
+def _exclusions(value: object) -> list[str]:
+    # Tickers, sorted, so the same set is the same trial whatever order it came in.
+    if not isinstance(value, list) or not all(isinstance(t, str) and t for t in value):
+        raise JobRejectedError(f"'exclude' must be a list of tickers, not {value!r}.")
+
+    if len(set(value)) != len(value):
+        raise JobRejectedError(f"'exclude' names a ticker twice: {value!r}.")
+
+    return sorted(value)
+
+
+def _instruments(labelled: LabelledDataset, tickers: Sequence[str]) -> frozenset[str]:
+    # A ticker is a label at the export's as-of date (ADR-023 §4); rows are keyed by id.
+    by_ticker: dict[str, list[str]] = {}
+
+    for instrument in labelled.dataset.manifest.instruments:
+        by_ticker.setdefault(instrument.ticker_at_as_of, []).append(instrument.instrument_id)
+
+    ids = set()
+
+    for ticker in tickers:
+        found = by_ticker.get(ticker, [])
+
+        if len(found) != 1:
+            raise JobRejectedError(
+                f"'{ticker}' is not exactly one instrument of dataset "
+                f"{labelled.dataset.manifest.dataset_id}'s universe."
+            )
+
+        ids.add(found[0])
+
+    return frozenset(ids)
 
 
 def _participation(value: object) -> float:

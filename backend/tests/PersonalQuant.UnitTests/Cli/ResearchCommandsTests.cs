@@ -269,7 +269,8 @@ public sealed class ResearchCommandsTests
             "--sell-fee", "0.0016",
             "--sell-tax", "0.001",
             "--spread", "0.0012",
-            "--slippage", "0.0007");
+            "--slippage", "0.0007",
+            "--exclude", "fff, bbb");
 
         Assert.Equal(ExitCode.Ok, code);
         Assert.Equal(
@@ -285,7 +286,8 @@ public sealed class ResearchCommandsTests
                 SellFee: 0.0016m,
                 SellTax: 0.001m,
                 Spread: 0.0012m,
-                Slippage: 0.0007m),
+                Slippage: 0.0007m,
+                Exclude: ["FFF", "BBB"]),
             harness.Jobs.LastBacktest);
         Assert.Contains("queued", harness.Result, StringComparison.Ordinal);
     }
@@ -376,6 +378,8 @@ public sealed class ResearchCommandsTests
     [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--transform", "raw", "--participation", "0.1", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007")]
     // No --capital: lots make the result depend on it, so it is never defaulted.
     [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--feature", "size", "--transform", "raw", "--participation", "0.1", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007")]
+    // --exclude without its tickers.
+    [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--feature", "size", "--transform", "raw", "--participation", "0.1", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012", "--slippage", "0.0007", "--exclude")]
     // No --slippage: a missing fee is not a zero fee.
     [InlineData("research", "submit", "backtest", "--dataset", "c0ffee0123456789", "--feature", "size", "--transform", "raw", "--participation", "0.1", "--capital", "100000000", "--buy-fee", "0.0015", "--sell-fee", "0.0016", "--sell-tax", "0.001", "--spread", "0.0012")]
     // A figure that is not a number.
