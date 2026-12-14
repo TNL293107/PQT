@@ -55,6 +55,8 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
                 return await SubmitCalibrationAsync(command, cancellationToken).ConfigureAwait(false);
             case ["backtest"]:
                 return await SubmitBacktestAsync(command, cancellationToken).ConfigureAwait(false);
+            case ["validation"]:
+                return await SubmitValidationAsync(command, cancellationToken).ConfigureAwait(false);
         }
 
         if (!command.Validate(
@@ -359,6 +361,40 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
             .ConfigureAwait(false);
 
         return Queued(submission, $"backtest of {feature} ({transform}) over {datasetId}", version);
+    }
+
+    private async Task<int> SubmitValidationAsync(CommandArguments command, CancellationToken cancellationToken)
+    {
+        const string usage = " Usage: pqt research submit validation --experiment NAME "
+            + "--method oos|walk_forward|perturbation|regime|dsr|pbo";
+
+        if (!command.Validate(["experiment", "method"], out var problem))
+        {
+            output.Problem(problem);
+            return ExitCode.Usage;
+        }
+
+        if (!command.TryRequired("experiment", out var experiment, out var missing)
+            || !command.TryRequired("method", out var method, out missing))
+        {
+            output.Problem(missing + usage);
+            return ExitCode.Usage;
+        }
+
+        var submission = await jobs.Value
+            .SubmitValidationAsync(new ValidationRequest(experiment, method), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (submission.Job is not { } job)
+        {
+            output.Problem(submission.Refusal ?? "The validation was refused.");
+            return ExitCode.Refused;
+        }
+
+        output.Line($"{job.Id} queued: {method} validation of {experiment}. The quant worker records it "
+            + $"under 'validation/{experiment}'; follow it with 'pqt research show {job.Id}'.");
+
+        return ExitCode.Ok;
     }
 
     private const string BacktestUsage =

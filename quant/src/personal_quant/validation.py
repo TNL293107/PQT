@@ -14,8 +14,9 @@ from __future__ import annotations
 import itertools
 import math
 import statistics
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from fractions import Fraction
 from statistics import NormalDist
 from typing import Any
@@ -23,13 +24,17 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
+from personal_quant.research.protocols import Bar, Dataset
+
 __all__ = [
     "OutOfSample",
     "Outcome",
     "Perturbation",
     "Regime",
     "WalkForward",
+    "best_trial",
     "deflated_sharpe",
+    "member_mean_index",
     "out_of_sample",
     "pbo",
     "perturbation",
@@ -141,7 +146,7 @@ def out_of_sample(trials: Sequence[Series], holdout: int = 8) -> OutOfSample:
             f"in-sample and {holdout} held out.",
         )  # fmt: skip
 
-    winner = _winner([t[:in_sample] for t in trials])
+    winner = best_trial([t[:in_sample] for t in trials])
     before, after = trials[winner][:in_sample], trials[winner][in_sample:]
 
     return OutOfSample(
@@ -171,7 +176,7 @@ def walk_forward(trials: Sequence[Series], train: int = 8, test: int = 2) -> Wal
 
     for fold in range(folds):
         begin = start + fold * test
-        winner = _winner([t[begin : begin + train] for t in trials])
+        winner = best_trial([t[begin : begin + train] for t in trials])
         selected.extend(trials[winner][begin + train : begin + train + test])
 
     return WalkForward(statistics.mean(selected), sharpe(selected), folds)
@@ -245,6 +250,33 @@ def regime_split(returns: Series, labels: Sequence[str | None]) -> dict[str, Reg
     return split
 
 
+def member_mean_index(dataset: Dataset) -> list[float]:
+    """The regime index (ADR-040 §4): the members' equal-weight daily return, cumulated.
+
+    One value per ``dataset.sessions``, starting at 1. A session's return is the
+    mean, over the instruments that are members on it and have a bar on it and
+    on the session before, of their adjusted close-to-close return. A mean of
+    returns, not of price levels, so neither a high price nor a membership
+    change moves it. Point in time: the value at a session reads nothing later.
+    """
+    sessions = dataset.sessions
+    index = [1.0]
+    bars: dict[str, Mapping[date, Bar]] = {}
+
+    for before, session in itertools.pairwise(sessions):
+        returns = []
+
+        for member in sorted(dataset.members_on(session)):
+            held = bars.setdefault(member, dataset.bars_of(member))
+
+            if session in held and before in held and held[before].close > 0:
+                returns.append(float(held[session].close / held[before].close) - 1)
+
+        index.append(index[-1] * (1 + (math.fsum(returns) / len(returns) if returns else 0.0)))
+
+    return index if sessions else []
+
+
 def deflated_sharpe(trials: Sequence[Series], trial_count: int) -> Outcome:
     """The in-sample winner's Deflated Sharpe Ratio (Bailey & López de Prado, 2014).
 
@@ -276,7 +308,7 @@ def deflated_sharpe(trials: Sequence[Series], trial_count: int) -> Outcome:
         + _EULER_GAMMA * z.inv_cdf(1 - 1 / (trial_count * math.e))
     )
 
-    winner = _winner(trials)
+    winner = best_trial(trials)
     best = ratios[winner]
     skew, kurtosis = _moments(trials[winner])
     spread = 1 - skew * best + (kurtosis - 1) / 4 * best**2
@@ -318,7 +350,7 @@ def pbo(trials: Sequence[Series], partitions: int = 4) -> Outcome:
     for chosen in itertools.combinations(range(partitions), partitions // 2):
         inside = [row for b in chosen for row in blocks[b]]
         outside = [row for b in range(partitions) if b not in chosen for row in blocks[b]]
-        best = _winner([[t[row] for row in inside] for t in trials])
+        best = best_trial([[t[row] for row in inside] for t in trials])
         out = [[t[row] for row in outside] for t in trials]
         orders = [_order(series, out[best]) for series in out]
         below = sum(order < 0 for order in orders)
@@ -358,8 +390,8 @@ def _periods(trials: Sequence[Series]) -> int:
     return lengths.pop()
 
 
-def _winner(trials: Sequence[Series]) -> int:
-    # The highest Sharpe; a tie goes to the lowest position (trial_index).
+def best_trial(trials: Sequence[Series]) -> int:
+    """Return the position of the highest Sharpe; a tie goes to the lowest (``trial_index``)."""
     best = 0
 
     for position in range(1, len(trials)):

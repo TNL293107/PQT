@@ -30,6 +30,7 @@ from personal_quant.research.experiments import RunStore
 from personal_quant.worker.handlers import default_handlers
 from personal_quant.worker.queue import PostgresJobQueue
 from personal_quant.worker.runner import Worker
+from personal_quant.worker.validation import PostgresTrials
 
 _log = logging.getLogger("personal_quant.worker")
 
@@ -88,7 +89,9 @@ def main() -> int:
                 _log.info("Worker %s connected as %s.", name, settings.username)
                 backoff = 1.0
                 store = RunStore(connection)
-                handlers = default_handlers(Path(root), store, artifacts, store.holdout_periods)
+                handlers = default_handlers(
+                    Path(root), store, artifacts, store.holdout_periods, PostgresTrials(connection)
+                )
                 Worker(PostgresJobQueue(connection), handlers, name).run_forever(stop, poll)
         except psycopg.OperationalError as error:
             _log.warning("Database unavailable (%s); retrying in %.0fs.", error, backoff)
