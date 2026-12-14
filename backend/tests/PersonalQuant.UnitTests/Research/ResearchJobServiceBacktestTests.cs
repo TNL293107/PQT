@@ -1,5 +1,7 @@
+using PersonalQuant.Application.Abstractions;
 using PersonalQuant.Application.Research;
 using PersonalQuant.Domain.Research;
+using PersonalQuant.UnitTests.MarketData.Fakes;
 
 namespace PersonalQuant.UnitTests.Research;
 
@@ -156,6 +158,46 @@ public sealed partial class ResearchJobServiceTests
         Assert.Empty(harness.Experiments.Added);
         Assert.Equal(0, harness.UnitOfWork.SaveCount);
         Assert.Equal(8, held.HoldoutPeriods);
+    }
+
+    [Fact]
+    public async Task An_experiment_that_already_ran_a_trial_cannot_take_a_holdout()
+    {
+        // ADR-040: the holdout is fixed before the first trial.
+        var harness = new Harness(versions: [1]);
+        var held = Experiment.Define("phase-7", null, Now);
+        harness.Experiments.Hold(held);
+        harness.Runs.Held.Add(new ResearchRunView(
+            (ResearchRun)Activator.CreateInstance(typeof(ResearchRun), nonPublic: true)!, "phase-7"));
+
+        var registration = await harness.Service.RegisterExperimentAsync(
+            "phase-7", 8, "{}", TestContext.Current.CancellationToken);
+
+        Assert.Null(registration.Experiment);
+        Assert.Contains("already has runs", registration.Refusal, StringComparison.Ordinal);
+        Assert.Null(held.HoldoutPeriods);
+        Assert.Equal(0, harness.UnitOfWork.SaveCount);
+    }
+
+    [Fact]
+    public async Task A_registration_that_loses_a_race_for_the_name_is_refused()
+    {
+        var experiments = new FakeExperimentRepository();
+        var service = new ResearchJobService(
+            new FakeJobRepository(), experiments, new FakeRuns(), new VersionsOnlyStore([1]),
+            new RacingUnitOfWork(), new FakeClock(Now));
+
+        var registration = await service.RegisterExperimentAsync(
+            BacktestExperiment, 8, "{}", TestContext.Current.CancellationToken);
+
+        Assert.Null(registration.Experiment);
+        Assert.Contains("concurrent", registration.Refusal, StringComparison.Ordinal);
+    }
+
+    private sealed class RacingUnitOfWork : IUnitOfWork
+    {
+        public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
+            throw new UniqueConstraintException("ux_experiments_name");
     }
 
     private static Experiment PreRegistered()
