@@ -169,8 +169,9 @@ numbers only (ADR-041).
 
 ## Clarifications (2026-12-14)
 
-The Lead's rulings on four points of the interface this ADR left open, settled while building
-`personal_quant.validation` (PR #49). Each has a test in `quant/tests/test_validation.py`.
+The Lead's rulings on points of the interface this ADR left open, settled while building
+`personal_quant.validation` (PR #49) and its follow-up. Each has a test in
+`quant/tests/test_validation.py` or `test_validation_controls.py`.
 
 - **Walk-forward with a remainder (method 2).** When `T − train` is not a multiple of `test`, the
   earliest `(T − train) mod test` periods are dropped, so the last fold ends on the last period.
@@ -184,3 +185,12 @@ The Lead's rulings on four points of the interface this ADR left open, settled w
 - **Trial count (method 5).** `deflated_sharpe` refuses (`ValueError`) a `trial_count` below the
   number of succeeded trials it is given. N counts every non-reproduction run, failed included,
   so it can never be smaller than N_s; a smaller one means N was read wrongly.
+- **Regime state at t (method 4).** The trailing mean includes session t itself: the state at the
+  close of t uses sessions t − `regime_lookback` + 1 through t, all known at that close, so it
+  stays point in time.
+- **A winner without an edge (method 3).** When the winner's Sharpe is 0 or below, the edge
+  "collapses" whatever the perturbations do: there is no edge to keep. The output also gives the
+  min, median and max of the perturbations' mean return, beside their Sharpe.
+- **Exact ties.** The tie rules (methods 1, 2 and 6) compare Sharpe ratios exactly, as rationals,
+  when the floats are within rounding of each other, so two trials with mathematically equal
+  Sharpe tie even when their floats differ in the last bit.
