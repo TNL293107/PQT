@@ -5,7 +5,7 @@ stick. These scripts move it, and they keep **one live database at a time**.
 
 | Script | What it does |
 | --- | --- |
-| `export-db.ps1` | Writes `pg_dump`, roles, the dataset volume, an inventory and checksums into a new folder in the stick's store |
+| `export-db.ps1` | Writes `pg_dump`, roles, the dataset volume, the backtest artifact volume, an inventory and checksums into a new folder in the stick's store |
 | `restore-db.ps1` | Restores such a folder into this machine's Docker volumes, under the token's rules |
 | `preflight.ps1` | Checks a machine before a restore, before `compose up`, and after it. It prints PASS/WARN/FAIL/SKIP only |
 | `pqt-db-common.ps1` | Shared helpers. Dot-sourced, never run |
@@ -79,6 +79,11 @@ A restore ends with "Restored. The inventory matches the export." and makes `-Ro
 Otherwise it exits 1 and leaves the token alone.
 
 To take a snapshot without handing over, run `export-db.ps1 -Role <role> -Store <store> -Note s1`.
+
+`-SkipDatasets` also skips `artifacts.tgz`. A restore of a folder without it keeps this machine's
+artifact volume and only warns, so `research.run_artifacts` rows can point at stale or missing
+files. A reader's SHA-256 check refuses them; do not skip both volumes on a hand-over that
+carries new backtest runs.
 
 ## What the inventory proves
 

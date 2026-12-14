@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using PersonalQuant.Domain.Common;
 
@@ -41,6 +42,9 @@ public sealed partial class Experiment
     /// <summary>The longest hypothesis accepted.</summary>
     public const int MaxHypothesisLength = 4000;
 
+    /// <summary>The most holdout periods accepted.</summary>
+    public const int MaxHoldoutPeriods = 1000;
+
     // EF Core materialises through this constructor and sets the properties
     // directly; it is never used by application code.
     private Experiment() => Name = null!;
@@ -64,6 +68,63 @@ public sealed partial class Experiment
 
     /// <summary>Gets when the experiment was first named.</summary>
     public DateTimeOffset CreatedAtUtc { get; private set; }
+
+    /// <summary>
+    /// Gets the periods at the window's end kept out of sample, fixed before the
+    /// first trial (ADR-040), or <see langword="null"/> when none was pre-registered.
+    /// </summary>
+    /// <remarks>A backtest is refused for an experiment without it.</remarks>
+    public int? HoldoutPeriods { get; private set; }
+
+    /// <summary>
+    /// Gets the parameters fixed before the first trial (ADR-040): the holdout, the
+    /// regime lookback and the walk-forward windows, as JSON; <see langword="null"/>
+    /// when none were.
+    /// </summary>
+    public string? PreRegisteredParameters { get; private set; }
+
+    /// <summary>
+    /// Fixes the holdout and the pre-registered parameters before any trial (ADR-040).
+    /// </summary>
+    /// <param name="holdoutPeriods">The holdout, at least 1.</param>
+    /// <param name="parameters">The pre-registered parameters as a JSON object.</param>
+    /// <exception cref="DomainValidationException">A value is not usable.</exception>
+    /// <exception cref="DomainStateException">It was already pre-registered.</exception>
+    public void PreRegister(int holdoutPeriods, string parameters)
+    {
+        if (HoldoutPeriods is not null)
+        {
+            throw new DomainStateException(
+                $"Experiment '{Name}' already fixed its holdout; a new holdout is a new experiment.");
+        }
+
+        if (holdoutPeriods is < 1 or > MaxHoldoutPeriods)
+        {
+            throw new DomainValidationException(
+                $"A holdout is 1 to {MaxHoldoutPeriods} periods, not {holdoutPeriods}.");
+        }
+
+        if (!IsJsonObject(parameters))
+        {
+            throw new DomainValidationException("Pre-registered parameters must be a JSON object.");
+        }
+
+        HoldoutPeriods = holdoutPeriods;
+        PreRegisteredParameters = parameters;
+    }
+
+    private static bool IsJsonObject(string text)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            return document.RootElement.ValueKind == JsonValueKind.Object;
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Names a new experiment.</summary>
     /// <param name="name">Lowercase letters, digits, and <c>_ - . /</c>.</param>

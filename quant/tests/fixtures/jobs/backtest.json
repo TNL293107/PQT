@@ -1,0 +1,15 @@
+{
+  "dataset_id": "c0ffee0123456789",
+  "dataset_version": 1,
+  "feature": "momentum_3_0",
+  "transform_version": "raw",
+  "quantiles": 3,
+  "participation": 0.1,
+  "initial_capital": "100000000",
+  "buy_fee": 0.0015,
+  "sell_fee": 0.0016,
+  "sell_tax": 0.001,
+  "spread": 0.0012,
+  "slippage": 0.0007,
+  "experiment": "backtest/c0ffee0123456789/top_quantile"
+}

@@ -61,6 +61,7 @@ if (Test-Path $envFile) {
 $holder = if (Test-Path $Store) { Read-Holder $Store } else { $null }
 $pgVolume = "${Project}_postgres-data"
 $dsVolume = "${Project}_dataset-data"
+$artVolume = "${Project}_artifact-data"
 $dataVolume = "${Project}_pqt-data"
 # Compose takes COMPOSE_FILE from the shell first and from .env only when the shell has none.
 $composeSource = 'shell'
@@ -170,8 +171,12 @@ if ($dockerUp) {
         elseif ($Stage -eq 'before-restore') { Report WARN C1 "volume $volume does not exist yet (a first restore creates it)" }
         else { Report FAIL C1 "volume $volume does not exist" }
     }
+    # The artifact volume is optional until the first backtest writes one; a container still
+    # using it would stop a restore all the same.
+    if (Test-Volume $artVolume) { Report PASS C1 "volume $artVolume exists" }
+    else { Report WARN C1 "volume $artVolume does not exist yet (the first backtest or restore creates it)" }
     if ($Stage -eq 'before-restore') {
-        foreach ($volume in @($pgVolume, $dsVolume)) {
+        foreach ($volume in @($pgVolume, $dsVolume, $artVolume)) {
             $users = @(docker ps -aq --filter "volume=$volume")
             if ($users.Count -eq 0) { Report PASS C2 "no container uses $volume" }
             else { Report FAIL C2 "$($users.Count) container(s) use $volume; docker compose down (never -v)" }
