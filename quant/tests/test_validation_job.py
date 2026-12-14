@@ -179,19 +179,33 @@ def test_oos_reads_the_full_window_and_the_others_the_in_sample_one(tmp_path: Pa
     assert (pbo["value"], pbo["sample"]) == (v.pbo(ins, 4).value, 6.0)
 
 
-@pytest.mark.parametrize("method", ["walk_forward", "dsr", "pbo"])
+@pytest.mark.parametrize("method", ["walk_forward", "dsr", "pbo", "perturbation", "regime"])
 def test_a_change_inside_the_holdout_moves_only_oos(tmp_path: Path, method: str) -> None:
+    # Only the in-sample loser's holdout is lifted; every other one is dropped, so a
+    # method that picked its winner on the full window would pick that loser.
     series = _noise(2)
-    moved = [s[:-HOLDOUT] + [x + 0.5 for x in s[-HOLDOUT:]] for s in series]
+    ins = [s[:-HOLDOUT] for s in series]
+    loser = min(range(len(ins)), key=lambda i: v.sharpe(ins[i]))
+    moved = [
+        s[:-HOLDOUT] + [x + (0.5 if i == loser else -0.5) for x in s[-HOLDOUT:]]
+        for i, s in enumerate(series)
+    ]
+    # A cost ladder: every trial has a x 2 neighbour, so any winner has a perturbation.
+    params = [{**BASE, "costs": _costs(2.0**i)} for i in range(len(series))]
+    registered = {"holdout": HOLDOUT, "regime_lookback": 10}
+    measured = {}
 
-    before = _validate(tmp_path / "a", _Store(tmp_path / "a", series), method)
-    after = _validate(tmp_path / "b", _Store(tmp_path / "b", moved), method)
+    for name, values in (("a", series), ("b", moved)):
+        content_hash = _dataset(tmp_path / name / "datasets", _bars())
+        store = _Store(
+            tmp_path / name, values, registered=registered, params=params, content_hash=content_hash
+        )
+        measured[name] = [
+            _validate(tmp_path / name, store, m).result["metrics"] for m in (method, "oos")
+        ]
 
-    assert before.result["metrics"] == after.result["metrics"]
-    assert (
-        _validate(tmp_path / "a", _Store(tmp_path / "a", series), "oos").result["metrics"]
-        != _validate(tmp_path / "b", _Store(tmp_path / "b", moved), "oos").result["metrics"]
-    )
+    assert measured["a"][0] == measured["b"][0]
+    assert measured["a"][1] != measured["b"][1]
 
 
 def test_the_walk_forward_windows_come_from_the_pre_registration(tmp_path: Path) -> None:
@@ -422,8 +436,7 @@ def _bars(shock_after: int | None = None) -> list[SyntheticBar]:
                 price *= 1 + rng.gauss(0.0, 0.02)
 
             close = price * (3 if shock_after is not None and index > shock_after else 1)
-            if name != "ccc" or index >= JOINS:
-                bars.append(SyntheticBar(name, session, Decimal(str(round(close, -1)))))
+            bars.append(SyntheticBar(name, session, Decimal(str(round(close, -1)))))
 
     return bars
 
@@ -437,8 +450,11 @@ def _dataset(root: Path, bars: list[SyntheticBar]) -> str:
             spells={
                 "aaa": [(SESSIONS[0], None)],
                 "bbb": [(SESSIONS[0], None)],
-                "ccc": [(SESSIONS[50], None)],
+                "ccc": [(SESSIONS[JOINS], None)],
             },
+            # ccc has bars before it joins, as history: data, never membership.
+            history_sessions=JOINS,
+            history_from={"ccc": SESSIONS[0]},
         ),
     )
     return LocalDatasetProvider(root).open("c0ffee0123456789", 1).manifest.content_hash
@@ -456,7 +472,9 @@ def test_the_member_index_compounds_the_members_mean_daily_return(tmp_path: Path
     mean = sum(float(closes[n][s1].close / closes[n][s0].close) - 1 for n in NAMES) / 3
     assert index[0] == 1.0
     assert index[51] == pytest.approx(index[50] * (1 + mean), rel=1e-12)
-    # Session 10: ccc is not a member yet.
+    # Session 10: ccc has bars but is not a member yet, so it is left out.
+    assert SESSIONS[10] in closes["ccc"]
+    assert "ccc" not in dataset.members_on(SESSIONS[10])
     s0, s1 = SESSIONS[9], SESSIONS[10]
     mean = sum(float(closes[n][s1].close / closes[n][s0].close) - 1 for n in NAMES[:2]) / 2
     assert index[10] == pytest.approx(index[9] * (1 + mean), rel=1e-12)
