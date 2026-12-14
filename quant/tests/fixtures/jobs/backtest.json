@@ -6,6 +6,7 @@
   "quantiles": 3,
   "participation": 0.1,
   "initial_capital": "100000000",
+  "exclude": ["BBB"],
   "buy_fee": 0.0015,
   "sell_fee": 0.0016,
   "sell_tax": 0.001,

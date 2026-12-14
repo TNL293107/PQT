@@ -48,6 +48,35 @@ public sealed partial class ResearchJobServiceTests
     }
 
     [Fact]
+    public async Task Excluded_tickers_are_queued_sorted_so_the_same_set_is_the_same_trial()
+    {
+        var harness = new Harness(versions: [1]);
+        harness.Experiments.Hold(PreRegistered());
+
+        await harness.Service.SubmitBacktestAsync(
+            Backtest() with { Exclude = ["FFF", "AAA"] }, TestContext.Current.CancellationToken);
+
+        Assert.Contains("\"exclude\":[\"AAA\",\"FFF\"]", Assert.Single(harness.Jobs.Added).Payload, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("bbb")]
+    [InlineData("BB-B")]
+    [InlineData("")]
+    [InlineData("BBB,BBB")]
+    public async Task An_exclusion_that_is_not_a_set_of_tickers_creates_no_job(string tickers)
+    {
+        var harness = new Harness(versions: [1]);
+        harness.Experiments.Hold(PreRegistered());
+
+        var submission = await harness.Service.SubmitBacktestAsync(
+            Backtest() with { Exclude = tickers.Split(',') }, TestContext.Current.CancellationToken);
+
+        Assert.False(submission.Queued);
+        Assert.Empty(harness.Jobs.Added);
+    }
+
+    [Fact]
     public async Task A_backtest_of_an_experiment_without_a_holdout_is_refused()
     {
         var harness = new Harness(versions: [1]);
@@ -222,5 +251,6 @@ public sealed partial class ResearchJobServiceTests
             SellFee: 0.0016m,
             SellTax: 0.001m,
             Spread: 0.0012m,
-            Slippage: 0.0007m);
+            Slippage: 0.0007m,
+            Exclude: ["BBB"]);
 }

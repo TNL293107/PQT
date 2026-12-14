@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using PersonalQuant.Application.Abstractions;
 using PersonalQuant.Domain.Common;
 using PersonalQuant.Domain.Research;
@@ -19,6 +20,10 @@ namespace PersonalQuant.Application.Research;
 /// <param name="SellTax">The sell tax, a fraction of notional.</param>
 /// <param name="Spread">The spread, a fraction of notional.</param>
 /// <param name="Slippage">Slippage on each leg, a fraction of notional.</param>
+/// <param name="Exclude">
+/// Tickers left out of the universe, for a drop-one-name perturbation (ADR-040 Â§3); none when
+/// <see langword="null"/>.
+/// </param>
 public sealed record BacktestRequest(
     string DatasetId,
     int? Version = null,
@@ -31,7 +36,30 @@ public sealed record BacktestRequest(
     decimal SellFee = 0m,
     decimal SellTax = 0m,
     decimal Spread = 0m,
-    decimal Slippage = 0m);
+    decimal Slippage = 0m,
+    IReadOnlyList<string>? Exclude = null)
+{
+    /// <inheritdoc />
+    public bool Equals(BacktestRequest? other) =>
+        other is not null
+        && DatasetId == other.DatasetId
+        && Version == other.Version
+        && Feature == other.Feature
+        && TransformVersion == other.TransformVersion
+        && Quantiles == other.Quantiles
+        && Participation == other.Participation
+        && InitialCapital == other.InitialCapital
+        && BuyFee == other.BuyFee
+        && SellFee == other.SellFee
+        && SellTax == other.SellTax
+        && Spread == other.Spread
+        && Slippage == other.Slippage
+        && (Exclude ?? []).SequenceEqual(other.Exclude ?? []);
+
+    /// <inheritdoc />
+    public override int GetHashCode() =>
+        HashCode.Combine(DatasetId, Version, Feature, TransformVersion, Quantiles, Participation, InitialCapital);
+}
 
 /// <summary>What became of a pre-registration.</summary>
 /// <param name="Experiment">The registered experiment, or <see langword="null"/> when refused.</param>
@@ -97,6 +125,18 @@ internal sealed partial class ResearchJobService
             }
         }
 
+        var exclude = request.Exclude ?? [];
+
+        if (exclude.FirstOrDefault(ticker => ticker is null || !TickerPattern().IsMatch(ticker)) is { } bad)
+        {
+            return Refuse($"'{bad}' is not a ticker: upper-case letters and digits, at most 16.");
+        }
+
+        if (exclude.Distinct(StringComparer.Ordinal).Count() != exclude.Count)
+        {
+            return Refuse("--exclude names a ticker twice.");
+        }
+
         // The worker records a top-quantile backtest of a dataset under this one
         // experiment (ADR-039 rule 10), so it is the one judged here.
         var experimentName = $"{BacktestKind}/{request.DatasetId}/{BacktestConstructor}";
@@ -133,6 +173,7 @@ internal sealed partial class ResearchJobService
                 request.Quantiles,
                 request.Participation,
                 request.InitialCapital.ToString(CultureInfo.InvariantCulture),
+                [.. exclude.Order(StringComparer.Ordinal)],
                 request.BuyFee,
                 request.SellFee,
                 request.SellTax,
@@ -198,6 +239,9 @@ internal sealed partial class ResearchJobService
 
     // Capital as a decimal string: a large VND figure never passes through a
     // binary float on the worker side.
+    [GeneratedRegex("^[A-Z0-9]{1,16}$", RegexOptions.CultureInvariant)]
+    private static partial Regex TickerPattern();
+
     private sealed record BacktestPayload(
         string DatasetId,
         int DatasetVersion,
@@ -206,6 +250,7 @@ internal sealed partial class ResearchJobService
         int Quantiles,
         decimal Participation,
         string InitialCapital,
+        IReadOnlyList<string> Exclude,
         decimal BuyFee,
         decimal SellFee,
         decimal SellTax,

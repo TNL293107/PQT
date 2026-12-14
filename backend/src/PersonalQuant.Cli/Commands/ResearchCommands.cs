@@ -296,7 +296,7 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
         // lots make the result depend on the capital (ADR-039 rules 5 and 9).
         string[] figures = ["participation", "capital", "buy-fee", "sell-fee", "sell-tax", "spread", "slippage"];
 
-        if (!command.Validate(["dataset", "version", "feature", "transform", "quantiles", .. figures], out var problem))
+        if (!command.Validate(["dataset", "version", "feature", "transform", "quantiles", "exclude", .. figures], out var problem))
         {
             output.Problem(problem);
             return ExitCode.Usage;
@@ -340,6 +340,20 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
             return ExitCode.Usage;
         }
 
+        // Tickers, comma-separated, as an operator types them; the service checks each.
+        string[] exclude = [];
+
+        if (command.HasFlag("exclude"))
+        {
+            if (!command.TryRequired("exclude", out var excludeText, out var badExclude))
+            {
+                output.Problem(badExclude + BacktestUsage);
+                return ExitCode.Usage;
+            }
+
+            exclude = [.. excludeText.Split(',', StringSplitOptions.TrimEntries).Select(t => t.ToUpperInvariant())];
+        }
+
         var submission = await jobs.Value
             .SubmitBacktestAsync(
                 new BacktestRequest(
@@ -354,7 +368,8 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
                     SellFee: values["sell-fee"],
                     SellTax: values["sell-tax"],
                     Spread: values["spread"],
-                    Slippage: values["slippage"]),
+                    Slippage: values["slippage"],
+                    Exclude: exclude),
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -364,7 +379,7 @@ internal sealed class ResearchCommands(Lazy<IResearchJobService> jobs, Output ou
     private const string BacktestUsage =
         " Usage: pqt research submit backtest --dataset <ID> --feature <NAME> --transform raw|wz-1 "
             + "--participation F --capital VND --buy-fee F --sell-fee F --sell-tax F --spread F --slippage F "
-            + "[--version N] [--quantiles 5]";
+            + "[--version N] [--quantiles 5] [--exclude TICKER,...]";
 
     private const string CalibrationUsage =
         " Usage: pqt research submit calibration --dataset <ID> --feature <NAME> --transform raw|wz-1 "

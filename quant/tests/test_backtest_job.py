@@ -128,6 +128,7 @@ def _payload(**changes: object) -> dict[str, Any]:
         "quantiles": 3,
         "participation": 0.1,
         "initial_capital": "100000000",
+        "exclude": [],
         "buy_fee": 0.0015,
         "sell_fee": 0.0016,
         "sell_tax": 0.001,
@@ -157,6 +158,30 @@ def test_a_backtest_is_one_trial_of_its_constructor_experiment(tmp_path: Path) -
     assert outcome.run.parameters["quantiles"] == 3
     assert outcome.run.parameters["strategy"] == f"{TRAILING.name}@1:raw"
     assert outcome.result["metrics"] == dict(outcome.run.metrics)
+
+
+def test_an_excluded_name_is_never_held_and_the_rest_are_ranked_without_it(
+    tmp_path: Path,
+) -> None:
+    # FFF has the best momentum, so the top quantile holds it unless it is excluded.
+    held, root = _run(tmp_path / "a")
+    without, excluded_root = _run(tmp_path / "b", exclude=["FFF", "AAA"])
+
+    def bought(outcome: JobOutcome, at: Path) -> set[str]:
+        return {
+            t["instrument_id"]
+            for t in read_artifact(at, outcome.artifacts[1])
+            if Decimal(t["filled_quantity"]) > 0
+        }
+
+    assert "fff" in bought(held, root)
+    assert not {"fff", "aaa"} & bought(without, excluded_root)
+    assert bought(without, excluded_root)  # the next best are held instead
+    assert without.run is not None
+    assert held.run is not None
+    assert without.run.parameters["exclude"] == ["AAA", "FFF"]  # sorted
+    assert held.run.parameters["exclude"] == []
+    assert without.run.parameters["targets_hash"] != held.run.parameters["targets_hash"]
 
 
 def test_a_changed_cost_is_a_new_trial_of_the_same_experiment(tmp_path: Path) -> None:
@@ -193,6 +218,11 @@ def test_the_same_payload_reproduces_its_equity_curve(tmp_path: Path) -> None:
         ({"quantiles": 0}, "quantiles"),
         ({"feature": "not_built"}, "not built"),
         ({"surplus": 1}, "Unknown"),
+        ({"exclude": "BBB"}, "list of tickers"),
+        ({"exclude": [""]}, "list of tickers"),
+        ({"exclude": ["BBB", "BBB"]}, "twice"),
+        ({"exclude": ["ZZZ"]}, "not exactly one instrument"),
+        ({"exclude": ["bbb"]}, "not exactly one instrument"),
     ],
 )
 def test_a_payload_the_job_cannot_use_is_refused(
